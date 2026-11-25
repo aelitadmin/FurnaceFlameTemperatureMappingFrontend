@@ -6,6 +6,15 @@ dist/
 dist-ssr/
 
 # Environment variables (never commit these — your keys live here)
+.env
+.env.local
+.env.production
+.env.development
+
+# SSL certificates
+*.pem
+*.key
+*.crt
 
 
 # Vite / editor

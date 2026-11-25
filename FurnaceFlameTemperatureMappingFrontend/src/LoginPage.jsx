@@ -192,6 +192,39 @@ const LoginPage = () => {
 
   const handleLogin = async () => {
     if (loading) return;
+
+    // Input validation
+    if (!username || username.trim().length === 0) {
+      alert("Please enter your username.");
+      return;
+    }
+    if (username.length < 3) {
+      alert("Username must be at least 3 characters.");
+      return;
+    }
+    if (username.length > 50) {
+      alert("Username is too long (max 50 characters).");
+      return;
+    }
+    // Allow only alphanumeric, underscore, and hyphen
+    if (!/^[a-zA-Z0-9_-]+$/.test(username)) {
+      alert("Username can only contain letters, numbers, underscores, and hyphens.");
+      return;
+    }
+
+    if (!password || password.trim().length === 0) {
+      alert("Please enter your password.");
+      return;
+    }
+    if (password.length < 6) {
+      alert("Password must be at least 6 characters.");
+      return;
+    }
+    if (password.length > 128) {
+      alert("Password is too long (max 128 characters).");
+      return;
+    }
+
     setLoading(true);
     try {
       const response = await api.post("/login", { username, password });
