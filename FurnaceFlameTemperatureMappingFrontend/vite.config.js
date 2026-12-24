@@ -12,5 +12,12 @@ export default defineConfig({
      //},
     host: '0.0.0.0',
     port: 5176,
+    proxy: {
+      '/ml-api': {
+        target: 'http://127.0.0.1:8125',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/ml-api/, '')
+      }
+    }
   },
 })
