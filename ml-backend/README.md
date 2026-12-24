@@ -42,7 +42,7 @@ cp .env.example .env
 python main.py
 ```
 
-The API will be available at `http://localhost:8000`
+The API will be available at `http://localhost:8173`
 
 ### API Endpoints
 
@@ -111,7 +111,7 @@ GET /analysis/historical
 
 ## API Documentation
 
-Once the server is running, visit `http://localhost:8000/docs` for interactive API documentation (Swagger UI).
+Once the server is running, visit `http://localhost:8173/docs` for interactive API documentation (Swagger UI).
 
 ## Project Structure
 
@@ -150,7 +150,7 @@ The frontend can integrate with this backend using the existing API client struc
 ```javascript
 // In the frontend API client
 const mlApi = axios.create({
-  baseURL: 'http://localhost:8000',
+  baseURL: 'http://localhost:8173',
   timeout: 30000,
 });
 
@@ -206,7 +206,7 @@ Build and run:
 
 ```bash
 docker build -t ftm-ml-backend .
-docker run -p 8000:8000 ftm-ml-backend
+docker run -p 8173:8173 ftm-ml-backend
 ```
 
 ### Production Considerations

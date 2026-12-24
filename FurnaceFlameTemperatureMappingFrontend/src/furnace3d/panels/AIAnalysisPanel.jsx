@@ -527,7 +527,7 @@ function MLBackendSettings() {
       <div style={styles.settingsItem}>
         <span style={styles.settingsLabel}>API URL:</span>
         <span style={styles.settingsValue}>
-          {import.meta.env.VITE_ML_API_URL || 'http://localhost:8000'}
+          {import.meta.env.VITE_ML_API_URL || '/ml-api/'}
         </span>
       </div>
       <div style={styles.settingsItem}>

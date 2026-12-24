@@ -138,7 +138,7 @@ cp .env.example .env
 python main.py
 ```
 
-The ML backend will be available at `http://localhost:8000`
+The ML backend will be available at `http://localhost:8173`
 
 ### Frontend Setup
 
@@ -146,7 +146,7 @@ The ML backend will be available at `http://localhost:8000`
 ```bash
 cd FurnaceFlameTemperatureMappingFrontend
 cp .env.example .env
-# Set VITE_ML_API_URL=http://localhost:8000
+# Set VITE_ML_API_URL=http://localhost:8173
 ```
 
 2. **Start the frontend:**
@@ -157,20 +157,20 @@ npm run dev
 
 3. **Access the application:**
 - Frontend: `http://localhost:5173`
-- ML API docs: `http://localhost:8000/docs`
+- ML API docs: `http://localhost:8173/docs`
 
 ## API Usage
 
 ### Train Model
 
 ```bash
-curl -X POST "http://localhost:8000/model/train?contamination=0.1"
+curl -X POST "http://localhost:8173/model/train?contamination=0.1"
 ```
 
 ### Single Prediction
 
 ```bash
-curl -X POST "http://localhost:8000/predict" \
+curl -X POST "http://localhost:8173/predict" \
   -H "Content-Type: application/json" \
   -d '{
     "run_data": {
@@ -194,7 +194,7 @@ curl -X POST "http://localhost:8000/predict" \
 ### Health Check
 
 ```bash
-curl "http://localhost:8000/health"
+curl "http://localhost:8173/health"
 ```
 
 ## Integration with Existing Data
@@ -310,7 +310,7 @@ patterns = detector.analyze_historical_patterns(feature_df)
 ### ML Backend Not Starting
 - Check Python version (3.9+ recommended)
 - Verify all dependencies are installed
-- Check port 8000 is not in use
+- Check port 8173 is not in use
 - Review `.env` configuration
 
 ### Frontend Cannot Connect to ML Backend

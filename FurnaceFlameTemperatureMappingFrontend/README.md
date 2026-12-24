@@ -1,6 +1,7 @@
 # React + Vite
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The `npm run dev` command builds the app and serves the static preview at `http://localhost:5176/v2/`.
+This avoids the Vite HMR WebSocket; rebuild with `npm run build` and refresh the browser after code changes.
 
 Currently, two official plugins are available:
 

@@ -1,9 +1,9 @@
 // src/furnace3d/scene/FurnaceScene.jsx
 import { Suspense, useRef, useEffect, forwardRef, useImperativeHandle, useState, useMemo, useCallback } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { OrbitControls, ContactShadows, Environment } from "@react-three/drei";
+import { OrbitControls, ContactShadows, Environment, Lightformer } from "@react-three/drei";
 import * as THREE from "three";
-import FurnaceShell, { WaterCooledTubes } from "./FurnaceShell";
+import FurnaceShell from "./FurnaceShell";
 import FurnaceLayers from "./FurnaceLayers";
 import BurnerSystem from "./BurnerSystem";
 import TemperatureField from "./TemperatureField";
@@ -355,8 +355,14 @@ const FurnaceScene = forwardRef(({ model, boilerParams, temperatureScaleKey = "d
           borderRadius: "12px"
         }}
       >
-        {/* Enhanced environment for realistic reflections */}
-        {!state.ctScanMode && <Environment preset="warehouse" />}
+        {/* Local procedural reflections avoid a remote HDR fetch failing the Canvas. */}
+        {!state.ctScanMode && (
+          <Environment resolution={128} frames={1}>
+            <Lightformer form="rect" intensity={2.5} position={[0, 8, 0]} scale={[14, 14]} />
+            <Lightformer form="rect" intensity={1.8} color="#c7dcff" position={[8, 3, 2]} rotation={[0, -Math.PI / 3, 0]} scale={[10, 5]} />
+            <Lightformer form="rect" intensity={1.5} color="#ffbf80" position={[-8, 2, -3]} rotation={[0, Math.PI / 3, 0]} scale={[8, 4]} />
+          </Environment>
+        )}
         
         <SceneLighting />
         

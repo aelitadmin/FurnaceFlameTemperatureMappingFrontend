@@ -5,22 +5,81 @@
  */
 
 import axios from 'axios';
+import { getCsrfToken } from '../../api.js';
 
 // ML Backend URL - configure based on deployment
-const ML_BASE_URL = import.meta.env.VITE_ML_API_URL || 'http://localhost:8000';
+const ML_BASE_URL = import.meta.env.VITE_ML_API_URL || '/ml-api/';
 
 const mlApi = axios.create({
   baseURL: ML_BASE_URL,
   timeout: 30000, // 30 second timeout for ML operations
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
+function toAbhiFtmData(runData = {}) {
+  const data = Object.fromEntries(
+    Object.entries(runData).filter(([, value]) => typeof value === 'number' && Number.isFinite(value))
+  );
+  const boiler = runData.boiler_params || {};
+  const coal = runData.coal_mill_params || {};
+  const average = (values) => {
+    const numbers = Array.isArray(values) ? values.filter(Number.isFinite) : [];
+    return numbers.length ? numbers.reduce((sum, value) => sum + value, 0) / numbers.length : undefined;
+  };
+
+  const pressure = Number(boiler.steam_pressure);
+  const steamFlow = Number(boiler.steam_flow);
+  const oxygen = Number(boiler.o2_level);
+  const coalFlow = average(coal.coal_flows);
+  const paFlow = average(coal.pa_flows);
+  if (Number.isFinite(pressure)) {
+    data.main_steam_pressure_l = pressure;
+    data.main_steam_pressure_r = pressure;
+  }
+  if (Number.isFinite(steamFlow)) {
+    data.main_steam_flow_l = steamFlow / 2;
+    data.main_steam_flow_r = steamFlow / 2;
+  }
+  if (Number.isFinite(oxygen)) {
+    data.o2_aph_inlet_pcr_l = oxygen;
+    data.o2_aph_inlet_pcr_r = oxygen;
+  }
+  if (coalFlow !== undefined) data.coal_flow = coalFlow;
+  if (paFlow !== undefined) data.total_pa_flow = paFlow;
+  return data;
+}
+
+function normalizePrediction(prediction = {}) {
+  const risk = String(prediction.risk_level || '').toUpperCase();
+  const riskConfidence = { CRITICAL: 0.95, HIGH: 0.85, MEDIUM: 0.65, LOW: 0.2 }[risk];
+  const isAnomaly = prediction.is_anomaly ?? ['CRITICAL', 'HIGH', 'MEDIUM'].includes(risk);
+  return {
+    ...prediction,
+    is_anomaly: isAnomaly,
+    anomaly_score: Number(prediction.anomaly_score ?? 0),
+    confidence_score: Number(prediction.confidence_score ?? prediction.confidence ?? 0),
+    anomaly_confidence: Number(prediction.anomaly_confidence ?? riskConfidence ?? 0),
+    contributing_parameters: prediction.contributing_parameters ||
+      (prediction.high_risk_features || []).map((feature) => ({
+        parameter: feature.feature,
+        contribution: feature.z_score,
+      })),
+    timestamp: prediction.timestamp || new Date().toISOString(),
+  };
+}
+
 // Request interceptor for logging
 mlApi.interceptors.request.use(
-  (config) => {
-    console.log(`ML API Request: ${config.method?.toUpperCase()} ${config.url}`);
+  async (config) => {
+    const method = (config.method || 'get').toLowerCase();
+    if (!['get', 'head', 'options'].includes(method)) {
+      config.headers = config.headers || {};
+      config.headers['X-CSRF-Token'] = await getCsrfToken();
+    }
+    console.log('ML API Request: ' + config.method?.toUpperCase() + ' ' + config.url);
     return config;
   },
   (error) => {
@@ -89,7 +148,7 @@ export const mlApiService = {
    */
   async checkHealth() {
     try {
-      const response = await mlApi.get('/health');
+      const response = await mlApi.get('');
       return response.data;
     } catch (error) {
       console.error('Health check failed:', error);
@@ -102,8 +161,16 @@ export const mlApiService = {
    */
   async getModelInfo() {
     try {
-      const response = await mlApi.get('/model/info');
-      return response.data;
+      const response = await mlApi.get('api/feature_importance');
+      const importance = response.data?.feature_importance || {};
+      return {
+        model_loaded: true,
+        feature_count: Object.keys(importance).length,
+        contamination: null,
+        feature_importance: Array.isArray(importance)
+          ? importance
+          : Object.entries(importance).map(([feature, score]) => ({ feature, importance: score })),
+      };
     } catch (error) {
       console.error('Get model info failed:', error);
       throw error;
@@ -115,9 +182,8 @@ export const mlApiService = {
    */
   async trainModel(contamination = 0.1) {
     try {
-      const response = await mlApi.post('/model/train', null, {
-        params: { contamination }
-      });
+      void contamination; // AbhiFTMAI retrains with its configured model settings.
+      const response = await mlApi.post('api/retrain');
       return response.data;
     } catch (error) {
       console.error('Model training failed:', error);
@@ -129,15 +195,8 @@ export const mlApiService = {
    * Load a pre-trained model
    */
   async loadModel(modelPath = 'models/anomaly_detector.pkl') {
-    try {
-      const response = await mlApi.post('/model/load', null, {
-        params: { model_path: modelPath }
-      });
-      return response.data;
-    } catch (error) {
-      console.error('Model loading failed:', error);
-      throw error;
-    }
+    void modelPath; // AbhiFTMAI loads its persisted model during application startup.
+    return this.getModelInfo();
   },
 
   /**
@@ -145,13 +204,9 @@ export const mlApiService = {
    */
   async predictAnomaly(runData, options = {}) {
     try {
-      const payload = {
-        run_data: runData,
-        include_contributing_params: options.includeContributingParams !== false,
-      };
-      
-      const response = await mlApi.post('/predict', payload);
-      return response.data;
+      void options;
+      const response = await mlApi.post('api/predict', { data: toAbhiFtmData(runData) });
+      return normalizePrediction(response.data);
     } catch (error) {
       console.error('Anomaly prediction failed:', error);
       throw error;
@@ -163,13 +218,14 @@ export const mlApiService = {
    */
   async predictAnomaliesBatch(runsData, options = {}) {
     try {
-      const payload = {
-        runs_data: runsData,
-        include_contributing_params: options.includeContributingParams !== false,
+      void options;
+      const response = await mlApi.post('api/batch_predict', {
+        data_points: runsData.map(toAbhiFtmData),
+      });
+      return {
+        ...response.data,
+        predictions: (response.data?.predictions || []).map(normalizePrediction),
       };
-      
-      const response = await mlApi.post('/predict/batch', payload);
-      return response.data;
     } catch (error) {
       console.error('Batch anomaly prediction failed:', error);
       throw error;
@@ -181,7 +237,7 @@ export const mlApiService = {
    */
   async analyzeHistoricalPatterns() {
     try {
-      const response = await mlApi.get('/analysis/historical');
+      const response = await mlApi.get('api/statistics');
       return response.data;
     } catch (error) {
       console.error('Historical analysis failed:', error);

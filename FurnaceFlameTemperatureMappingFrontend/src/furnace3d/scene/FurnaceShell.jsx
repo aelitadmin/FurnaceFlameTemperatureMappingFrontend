@@ -23,8 +23,7 @@ export default function FurnaceShell({ dimensions, visible = true, isFocusedView
   return shouldShow ? <FurnaceShellContent dimensions={dimensions} model={model} /> : null;
 }
 
-// Export WaterCooledTubes separately so it can be used in FurnaceScene
-export { WaterCooledTubes };
+// WaterCooledTubes export removed - tubes no longer rendered
 
 function FurnaceShellContent({ dimensions, model }) {
   const { state } = useFurnaceStore();
@@ -183,51 +182,6 @@ function FurnaceFrame({ width, height, depth, explosionOffset, lowestElevation }
     return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(vertices, 3));
   }, [width, height, depth]);
 
-  // Define hopper dimensions at function level for use in tubes
-  const hopperY = height * 0.16;
-  const outletY = -height * 0.04;
-  const outletX = (width / 2) * 0.28;
-  const outletZ = (depth / 2) * 0.28;
-
-  // Water-cooled tubes follow the wireframe below the lowest measured layer.
-  const hopperTubes = useMemo(() => {
-    const tubes = [];
-    const tubeRadius = 0.12;
-    const numTubesPerSide = 14;
-
-    const tubeTopY = Math.max(hopperY, Math.min(height, lowestElevation ?? hopperY));
-    const wallTubeHeight = tubeTopY - hopperY;
-    const faces = [[], [], [], []];
-    const makeRun = (topWall, wallBase, outlet) => [
-      new THREE.Vector3(...topWall),
-      new THREE.Vector3(...wallBase),
-      new THREE.Vector3(...outlet),
-    ];
-    for (let i = 0; i < numTubesPerSide; i++) {
-      const progress = (i + 0.5) / numTubesPerSide;
-      const x = -width / 2 + width * progress;
-      const z = -depth / 2 + depth * progress;
-      const bottomX = -outletX + outletX * 2 * progress;
-      const bottomZ = -outletZ + outletZ * 2 * progress;
-      if (wallTubeHeight <= 0) continue;
-      faces[0].push(makeRun([x, tubeTopY, depth / 2], [x, hopperY, depth / 2], [bottomX, outletY, outletZ]));
-      faces[1].push(makeRun([x, tubeTopY, -depth / 2], [x, hopperY, -depth / 2], [bottomX, outletY, -outletZ]));
-      faces[2].push(makeRun([-width / 2, tubeTopY, z], [-width / 2, hopperY, z], [-outletX, outletY, bottomZ]));
-      faces[3].push(makeRun([width / 2, tubeTopY, z], [width / 2, hopperY, z], [outletX, outletY, bottomZ]));
-    }
-
-    // Each tube now goes straight from top to bottom without loops/bends.
-    faces.forEach((runs) => {
-      runs.forEach((run) => {
-        const points = run;
-        const path = new THREE.CatmullRomCurve3(points, false, "centripetal", 0.25);
-        tubes.push({ radius: tubeRadius, geometry: new THREE.TubeGeometry(path, 64, tubeRadius, 10, false) });
-      });
-    });
-
-    return tubes;
-  }, [width, height, depth, hopperY, outletY, outletX, outletZ, lowestElevation]);
-
   return (
     <group position={[explosionOffset.x, explosionOffset.y, explosionOffset.z]}>
       <lineSegments geometry={geometry} renderOrder={5}>
@@ -237,19 +191,7 @@ function FurnaceFrame({ width, height, depth, explosionOffset, lowestElevation }
         <torusGeometry args={[width * 1.08, 0.58, 8, 72]} />
         <meshBasicMaterial color="#34372f" />
       </mesh>
-      {/* Water-cooled tubes use continuous serpentine paths like the coil banks. */}
-      {hopperTubes.map((tube, index) => (
-        <group key={`hopper-tube-${index}`} renderOrder={520}>
-          <mesh castShadow receiveShadow renderOrder={520}>
-            <tubeGeometry args={[tube.geometry.parameters.path, 240, tube.radius * 1.65, 10, false]} />
-            <meshBasicMaterial color="#40131b" depthTest={false} toneMapped={false} />
-          </mesh>
-          <mesh castShadow receiveShadow renderOrder={521}>
-            <primitive object={tube.geometry} attach="geometry" />
-            <meshStandardMaterial color="#40131b" emissive="#40131b" emissiveIntensity={0.3} metalness={0.38} roughness={0.32} depthTest={false} toneMapped={false} />
-          </mesh>
-        </group>
-      ))}
+      {/* Water-cooled tubes removed - hopper tubes and vertical tubes no longer rendered */}
     </group>
   );
 }
@@ -568,134 +510,6 @@ function EnhancedClippingIndicators({ state, width, height, depth, clippingIndic
           />
         </mesh>
             )}
-    </group>
-  );
-}
-
-// ============================================================================
-// WATER-COOLED TUBES
-// ============================================================================
-
-/**
- * WaterCooledTubes — vertical tubes along the wireframe below the lowest elevation.
- * These tubes represent the water-cooled membrane walls in the lower hopper section.
- */
-function WaterCooledTubes({ width, height, depth, lowestElevation, explosionOffset = { x: 0, y: 0, z: 0 } }) {
-  if (!width || !height || !depth) return null;
-
-  const hopperY = height * 0.16;
-  const outletY = -height * 0.04;
-  const tubeRadius = 0.12;
-  const outletX = (width / 2) * 0.28;
-  const outletZ = (depth / 2) * 0.28;
-
-  // Calculate tube positions along the hopper walls (following the tapered geometry)
-  const tubes = useMemo(() => {
-    const tubePositions = [];
-    const numTubesPerSide = 14;
-
-    // Front wall (positive Z) - tubes taper in X as they go down
-    for (let i = 0; i < numTubesPerSide; i++) {
-      const progress = (i + 0.5) / numTubesPerSide;
-      const topX = -width / 2 + width * progress;
-      const bottomX = -outletX + outletX * 2 * progress;
-      const midX = (topX + bottomX) / 2;
-      const midZ = depth / 2;
-      const midY = (hopperY + outletY) / 2;
-
-      // Calculate the actual height of this tapered tube
-      const dx = topX - bottomX;
-      const dy = hopperY - outletY;
-      const tubeHeight = Math.sqrt(dx * dx + dy * dy);
-      const angle = Math.atan2(-dx, dy);
-
-      tubePositions.push({
-        position: [midX + explosionOffset.x, midY + explosionOffset.y, midZ + explosionOffset.z],
-        height: tubeHeight,
-        rotation: [0, 0, angle]
-      });
-    }
-
-    // Back wall (negative Z) - tubes taper in X as they go down
-    for (let i = 0; i < numTubesPerSide; i++) {
-      const progress = (i + 0.5) / numTubesPerSide;
-      const topX = -width / 2 + width * progress;
-      const bottomX = -outletX + outletX * 2 * progress;
-      const midX = (topX + bottomX) / 2;
-      const midZ = -depth / 2;
-      const midY = (hopperY + outletY) / 2;
-
-      const dx = topX - bottomX;
-      const dy = hopperY - outletY;
-      const tubeHeight = Math.sqrt(dx * dx + dy * dy);
-      const angle = Math.atan2(-dx, dy);
-
-      tubePositions.push({
-        position: [midX + explosionOffset.x, midY + explosionOffset.y, midZ + explosionOffset.z],
-        height: tubeHeight,
-        rotation: [0, 0, angle]
-      });
-    }
-
-    // Left wall (negative X) - tubes taper in Z as they go down
-    for (let i = 0; i < numTubesPerSide; i++) {
-      const progress = (i + 0.5) / numTubesPerSide;
-      const topZ = -depth / 2 + depth * progress;
-      const bottomZ = -outletZ + outletZ * 2 * progress;
-      const midZ = (topZ + bottomZ) / 2;
-      const midX = -width / 2;
-      const midY = (hopperY + outletY) / 2;
-
-      const dz = topZ - bottomZ;
-      const dy = hopperY - outletY;
-      const tubeHeight = Math.sqrt(dz * dz + dy * dy);
-      const angle = Math.atan2(dz, dy);
-
-      tubePositions.push({
-        position: [midX + explosionOffset.x, midY + explosionOffset.y, midZ + explosionOffset.z],
-        height: tubeHeight,
-        rotation: [angle, 0, 0]
-      });
-    }
-
-    // Right wall (positive X) - tubes taper in Z as they go down
-    for (let i = 0; i < numTubesPerSide; i++) {
-      const progress = (i + 0.5) / numTubesPerSide;
-      const topZ = -depth / 2 + depth * progress;
-      const bottomZ = -outletZ + outletZ * 2 * progress;
-      const midZ = (topZ + bottomZ) / 2;
-      const midX = width / 2;
-      const midY = (hopperY + outletY) / 2;
-
-      const dz = topZ - bottomZ;
-      const dy = hopperY - outletY;
-      const tubeHeight = Math.sqrt(dz * dz + dy * dy);
-      const angle = Math.atan2(dz, dy);
-
-      tubePositions.push({
-        position: [midX + explosionOffset.x, midY + explosionOffset.y, midZ + explosionOffset.z],
-        height: tubeHeight,
-        rotation: [angle, 0, 0]
-      });
-    }
-
-    return tubePositions;
-  }, [width, height, depth, hopperY, outletY, outletX, outletZ, explosionOffset]);
-
-  return (
-    <group>
-      {tubes.map((tube, index) => (
-        <group key={`water-tube-${index}`} position={tube.position} rotation={tube.rotation} renderOrder={520}>
-          <mesh castShadow receiveShadow renderOrder={520}>
-            <cylinderGeometry args={[tubeRadius * 1.65, tubeRadius * 1.65, tube.height, 32]} />
-            <meshBasicMaterial color="#40131b" depthTest={false} toneMapped={false} />
-          </mesh>
-          <mesh castShadow receiveShadow renderOrder={521}>
-            <cylinderGeometry args={[tubeRadius, tubeRadius, tube.height, 32]} />
-            <meshStandardMaterial color="#40131b" emissive="#40131b" emissiveIntensity={0.3} metalness={0.38} roughness={0.32} depthTest={false} toneMapped={false} />
-          </mesh>
-        </group>
-      ))}
     </group>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from "react";
-import api from "./api";
+import api, { mlApi } from "./api";
 import {
   LineChart,
   Line,
@@ -17,11 +17,50 @@ import { useNavigate } from "react-router-dom";
 import Furnace3DView from "./furnace3d/Furnace3DView";
 import { CameraSyncProvider } from "./furnace3d/CameraSync";
 import { setTemperatureScaleRange } from "./furnace3d/utils/temperatureScale";
+import { downloadPdfReport } from "./export/pdfReport";
 
 
 
 // ─── TEMPERATURE ALERT GLOW (>1350) ────────────────────────────
 const TEMP_ALERT_THRESHOLD = 1350;
+
+function MeasuredResponsiveChart({ height, children }) {
+  const containerRef = useRef(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node) return undefined;
+
+    const update = (width, measuredHeight) => {
+      if (width <= 0 || measuredHeight <= 0) {
+        setSize((current) => current.width === 0 && current.height === 0 ? current : { width: 0, height: 0 });
+        return;
+      }
+      setSize((current) => current.width === width && current.height === measuredHeight ? current : { width, height: measuredHeight });
+    };
+
+    if (typeof ResizeObserver === "undefined") {
+      const rect = node.getBoundingClientRect();
+      update(rect.width, rect.height);
+      return undefined;
+    }
+
+    const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={containerRef} style={{ width: "100%", minWidth: 0, height, minHeight: height }}>
+      {size.width > 0 && size.height > 0 && (
+        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={height} initialDimension={size}>
+          {children}
+        </ResponsiveContainer>
+      )}
+    </div>
+  );
+}
 
 // Renders the exact same dot as before; if the plotted value is over the
 // threshold it additionally draws a pulsing "blink" glow ring around it
@@ -53,7 +92,7 @@ function GlowDot(props) {
 // ─── INGEST (NO FILE) HELPERS ──────────────────────────────────
 const DEFAULT_ELEVATION_COLS = ["Corner 1", "Corner 2", "Corner 3", "Corner 4", "Corner 5", "Corner 6", "Corner 7"];
 const DEFAULT_COAL_MILLS = ["A", "B", "C", "D", "E", "F", "G", "H"];
-const MAX_MILLS = 10;
+const MAX_MILLS = 26;
 
 function safeNum(v) {
   if (v === "" || v === null || v === undefined) return null;
@@ -403,26 +442,32 @@ async function loadScript(src) {
   });
 }
 
-async function captureChartImage(chartEl) {
-  if (!chartEl) return null;
+async function captureRunScreenshot(runEl) {
+  if (!runEl) throw new Error("The run card is not available for screenshot capture.");
   try {
     await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
-    const canvas = await window.html2canvas(chartEl, {
+    const canvas = await window.html2canvas(runEl, {
       backgroundColor: "#ffffff",
-      scale: 2,
+      scale: 1.5,
       useCORS: true,
       logging: false,
+      allowTaint: true,
     });
-    return canvas.toDataURL("image/png").split(",")[1]; // base64
-  } catch (e) {
-    console.warn("Chart capture failed:", e);
-    return null;
+    return canvas.toDataURL("image/png").split(",")[1];
+  } catch (err) {
+    console.error("Run screenshot capture failed:", err);
+    throw err;
   }
 }
 
-async function downloadExcelFromBackend(runsArray, fallbackFilename = "FTM_export.xlsx", chartImageBase64 = null) {
+async function downloadExcelFromBackend(runsArray, fallbackFilename = "FTM_export.xlsx", runScreenshotsBase64 = null) {
   try {
-    const payload = { runs: runsArray };
+    const payload = {
+      runs: runsArray,
+      ...(runScreenshotsBase64?.length
+        ? { run_screenshots_base64: runScreenshotsBase64 }
+        : {}),
+    };
 
     const response = await api.post("/generate-excel", payload, { responseType: "blob" });
     const disposition = response.headers["content-disposition"] || "";
@@ -430,52 +475,7 @@ async function downloadExcelFromBackend(runsArray, fallbackFilename = "FTM_expor
     let filename = fallbackFilename;
     if (match && match[1]) filename = match[1].replace(/['"]/g, "");
 
-    const blob = response.data;
-
-    // If we have a chart image, inject it into the Excel using ExcelJS
-    if (chartImageBase64) {
-      try {
-        await loadScript("https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js");
-        const ExcelJS = window.ExcelJS;
-        const arrayBuffer = await blob.arrayBuffer();
-        const workbook = new ExcelJS.Workbook();
-        await workbook.xlsx.load(arrayBuffer);
-
-        // Inject chart into first sheet (or all sheets if multi-run)
-        const sheet = workbook.worksheets[0];
-        if (sheet) {
-          const imageId = workbook.addImage({
-            base64: chartImageBase64,
-            extension: "png",
-          });
-          // Find last row with data to place chart below it
-          const lastRow = sheet.lastRow ? sheet.lastRow.number + 2 : 40;
-          sheet.addImage(imageId, {
-            tl: { col: 0, row: lastRow },
-            ext: { width: 700, height: 380 },
-          });
-          // Add a label above the chart
-          const labelRow = sheet.getRow(lastRow);
-          labelRow.getCell(1).value = "THERMAL PROFILE — ELEVATION VS TEMPERATURE";
-          labelRow.getCell(1).font = { bold: true, size: 11, name: "Arial" };
-        }
-
-        const buffer = await workbook.xlsx.writeBuffer();
-        const newBlob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
-        const url = window.URL.createObjectURL(newBlob);
-        const a = document.createElement("a");
-        a.href = url; a.download = filename;
-        document.body.appendChild(a); a.click();
-        setTimeout(() => { document.body.removeChild(a); window.URL.revokeObjectURL(url); }, 100);
-        return true;
-      } catch (imgErr) {
-        console.warn("Chart injection failed, downloading without chart:", imgErr);
-        // Fall through to plain download
-      }
-    }
-
-    // Plain download (no chart or injection failed)
-    const url = window.URL.createObjectURL(blob);
+    const url = window.URL.createObjectURL(response.data);
     const a = document.createElement("a");
     a.href = url; a.download = filename;
     document.body.appendChild(a); a.click();
@@ -935,7 +935,7 @@ function CalPicker({ graph1Date, graph2Date, onGraph1, onGraph2, dataDates, isAd
           <MiniCal view={v2} onNav={d => nav(2, d)} dataDates={dataDates} selectedDate={graph2Date} onPick={onGraph2} isAdmin={isAdmin} />
         </div>
       </div>
-      <div style={{ display: "flex", gap: "14px" }}>
+      <div style={{ display: "flex", gap: "14px", marginTop: "10px" }}>
         <div style={C.legItem}><span style={{ ...C.legDot, background: "#dc2626" }} />FTM AVAILABLE</div>
       </div>
     </div>
@@ -979,8 +979,8 @@ function BoilerParamsTable({ data, totalAirFlow }) {
     { label: "O₂ at APH Inlet (PCR) %", l: data.o2_aph_inlet_pcr_l, r: data.o2_aph_inlet_pcr_r },
     { label: "Wind Box DP - A/B (mmwc)", l: data.wind_box_dp_l, r: data.wind_box_dp_r },
     { label: "Total PA Flow (TPH)", l: data.total_pa_flow, r: null },
-    { label: "Total Air Flow (TPH)", l: airFlow, r: null },
     { label: "Total SA Flow (TPH)", l: saFlow, r: null },
+    { label: "Total Air Flow (TPH)", l: airFlow, r: null },
   ];
 
   const fgRows = [
@@ -1314,6 +1314,367 @@ function getActiveMillsTextStyle(label) {
   };
 }
 
+function getRiskColor(riskLevel) {
+  switch (riskLevel) {
+    case "LOW": return "#4ade80";
+    case "MEDIUM": return "#fbbf24";
+    case "HIGH": return "#f87171";
+    case "CRITICAL": return "#ef4444";
+    default: return "#fff";
+  }
+}
+
+const FEATURE_NAMES = {
+  "load": "Load",
+  "coal_flow": "Coal Flow",
+  "total_air_flow_tph": "Total Air Flow",
+  "main_steam_pressure_l": "Main Steam Pressure (Left)",
+  "main_steam_pressure_r": "Main Steam Pressure (Right)",
+  "main_steam_flow_l": "Main Steam Flow (Left)",
+  "main_steam_flow_r": "Main Steam Flow (Right)",
+  "superheat_spray_l": "Superheat Spray (Left)",
+  "superheat_spray_r": "Superheat Spray (Right)",
+  "reheat_spray_l": "Reheat Spray (Left)",
+  "reheat_spray_r": "Reheat Spray (Right)",
+  "o2_aph_inlet_pcr_l": "O2 at APH Inlet (Left)",
+  "o2_aph_inlet_pcr_r": "O2 at APH Inlet (Right)",
+  "wind_box_dp_l": "Wind Box DP (Left)",
+  "wind_box_dp_r": "Wind Box DP (Right)",
+  "total_pa_flow": "Total PA Flow",
+  "total_fd_fan_flow": "Total FD Fan Flow",
+  "total_pa_to_windbox_flow": "Total PA to Windbox Flow",
+  "fg_temp_after_dpsh_l": "Temperature after DPSH (Left)",
+  "fg_temp_after_dpsh_r": "Temperature after DPSH (Right)",
+  "fg_temp_after_psh_l": "Temperature after PSH (Left)",
+  "fg_temp_after_psh_r": "Temperature after PSH (Right)",
+  "fg_temp_after_rh_l": "Temperature after RH (Left)",
+  "fg_temp_after_rh_r": "Temperature after RH (Right)",
+  "fg_temp_after_hsh_l": "Temperature after HSH (Left)",
+  "fg_temp_after_hsh_r": "Temperature after HSH (Right)",
+  "fg_temp_after_eco_l": "Temperature after Economizer (Left)",
+  "fg_temp_after_eco_r": "Temperature after Economizer (Right)",
+  "fg_temp_after_aph_l": "Temperature after APH (Left)",
+  "fg_temp_after_aph_r": "Temperature after APH (Right)",
+};
+
+function getFeatureName(feature) {
+  return FEATURE_NAMES[feature] || feature.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+}
+
+function generateIndividualRiskExplanation(dataPoint, designComparison) {
+  const { prediction, risk_level } = dataPoint;
+  const highRiskFeatures = prediction.high_risk_features || [];
+  const anomalyScore = prediction.anomaly_score;
+  const designDeviations = designComparison?.significant_deviations || [];
+
+  let explanation = "";
+
+  // Start with risk level assessment
+  explanation += `Slagging risk is ${risk_level.toLowerCase()}. `;
+
+  // Add anomaly score context
+  if (anomalyScore < -0.5) {
+    explanation += "Strong deviation from normal operating patterns detected. ";
+  } else if (anomalyScore < -0.2) {
+    explanation += "Moderate deviation from normal operating patterns. ";
+  } else {
+    explanation += "Operating within normal parameters. ";
+  }
+
+  // Explain high-risk features
+  if (highRiskFeatures.length > 0) {
+    const topFeatures = highRiskFeatures.slice(0, 3);
+    explanation += `Key contributors: ${topFeatures.map(f => getFeatureName(f.feature)).join(', ')}. `;
+  }
+
+  // Explain design data deviations
+  if (designDeviations.length > 0) {
+    const criticalDeviations = designDeviations.filter(d => d.severity === "CRITICAL" || d.severity === "HIGH");
+    if (criticalDeviations.length > 0) {
+      explanation += `Significant deviations from design values detected for ${criticalDeviations.length} parameter(s). `;
+    }
+  }
+
+  // Add specific risk level context
+  if (risk_level === "MEDIUM") {
+    explanation += "Temperature profiles within acceptable ranges but showing moderate slagging potential. Monitor heat transfer surfaces.";
+  } else if (risk_level === "HIGH") {
+    explanation += "Elevated flue gas temperatures detected. High slagging risk may affect heat transfer efficiency. Consider sootblowing optimization.";
+  } else if (risk_level === "CRITICAL") {
+    explanation += "Severe temperature deviations indicating critical slagging conditions. Immediate attention required.";
+  } else if (risk_level === "LOW") {
+    explanation += "Temperature profiles indicate minimal slagging risk. Heat transfer surfaces operating normally.";
+  }
+
+  return explanation;
+}
+
+function generateRiskExplanation(analysis) {
+  const { data_point_1, data_point_2, significant_changes, comparison_summary } = analysis;
+  const risk1 = data_point_1.risk_level;
+  const risk2 = data_point_2.risk_level;
+  const highRisk1 = data_point_1.prediction.high_risk_features;
+  const highRisk2 = data_point_2.prediction.high_risk_features;
+
+  let explanation = "";
+
+  // Start with overall slagging risk assessment
+  if (risk1 === risk2) {
+    explanation += `Both dates show ${risk1.toLowerCase()} slagging risk. `;
+  } else {
+    explanation += `Slagging risk changed from ${risk1.toLowerCase()} to ${risk2.toLowerCase()}. `;
+  }
+
+  // Check for temperature-related changes (critical for slagging)
+  const tempChanges = significant_changes.filter(change =>
+    change.feature.includes('temp') || change.feature.includes('Temp')
+  );
+
+  // Prioritize temperature changes in explanation for slagging
+  if (tempChanges.length > 0) {
+    const tempChange = tempChanges[0];
+    explanation += `Flue gas temperature shows ${getFeatureName(tempChange.feature)} `;
+    explanation += `(${tempChange.percent_change > 0 ? 'increased' : 'decreased'} by ${Math.abs(tempChange.percent_change).toFixed(1)}%). `;
+    if (tempChanges.length > 1) {
+      explanation += `Additional temperature deviations affecting slagging potential detected. `;
+    }
+  } else if (significant_changes.length > 0) {
+    // If no temperature changes, explain the most significant change
+    const topChange = significant_changes[0];
+    explanation += `The most significant change is ${getFeatureName(topChange.feature)} `;
+    explanation += `(${topChange.percent_change > 0 ? 'increased' : 'decreased'} by ${Math.abs(topChange.percent_change).toFixed(1)}%). `;
+  }
+
+  // Explain high-risk features for slagging
+  const allHighRisk = [...highRisk1, ...highRisk2];
+  if (allHighRisk.length > 0) {
+    const uniqueFeatures = [...new Set(allHighRisk.map(f => f.feature))];
+    if (uniqueFeatures.length > 0) {
+      explanation += `Key contributors to slagging risk: ${uniqueFeatures.slice(0, 2).map(f => getFeatureName(f)).join(', ')}. `;
+    }
+  }
+
+  // Add specific risk level context for slagging
+  if (risk2 === "MEDIUM") {
+    explanation += "Temperature profiles are within acceptable ranges but showing moderate slagging potential. Monitor heat transfer surfaces for ash deposits.";
+  } else if (risk2 === "HIGH") {
+    explanation += "Elevated flue gas temperatures detected. High slagging risk may affect heat transfer efficiency. Consider sootblowing optimization.";
+  } else if (risk2 === "CRITICAL") {
+    explanation += "Severe temperature deviations indicating critical slagging conditions. Immediate attention required to prevent heat transfer surface fouling.";
+  } else if (risk2 === "LOW") {
+    explanation += "Temperature profiles indicate minimal slagging risk. Heat transfer surfaces operating normally.";
+  }
+
+  return explanation;
+}
+
+function BoilerComparisonTable({ featureDifferences, date1, date2 }) {
+  if (!featureDifferences) return null;
+
+  // Get all keys from feature differences
+  const allKeys = Object.keys(featureDifferences);
+
+  if (allKeys.length === 0) return null;
+
+  return (
+    <div style={{ marginTop: "12px", padding: "12px", background: "rgba(0,0,0,0.2)", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.1)" }}>
+      <div style={{ fontSize: "11px", fontWeight: 700, color: "#fff", marginBottom: "8px", letterSpacing: "0.1em" }}>
+        BOILER PARAMETERS (SLAGGING IMPACT)
+      </div>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "10px" }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.2)" }}>
+              <th style={{ textAlign: "left", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>Parameter</th>
+              <th style={{ textAlign: "right", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>{date1}</th>
+              <th style={{ textAlign: "right", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>{date2}</th>
+              <th style={{ textAlign: "right", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {allKeys.map((key) => {
+              const diffData = featureDifferences[key];
+              const val1 = diffData.value_1;
+              const val2 = diffData.value_2;
+              const diff = diffData.difference;
+              const isTemp = key.includes('fg_temp_') || key.includes('mill_outlet_temp');
+              const isO2 = key.includes('o2');
+
+              const formatValue = (v) => {
+                if (v == null) return "—";
+                if (isTemp) return v.toFixed(0);
+                if (isO2) return v.toFixed(2);
+                return v.toFixed(1);
+              };
+
+              const formatDiff = (d) => {
+                if (d == null) return "—";
+                const sign = d > 0 ? '+' : '';
+                if (isTemp) return `${sign}${d.toFixed(0)}`;
+                if (isO2) return `${sign}${d.toFixed(2)}%`;
+                return `${sign}${d.toFixed(1)}`;
+              };
+
+              const diffColor = diff > 0 ? "#f87171" : diff < 0 ? "#4ade80" : "rgba(255,255,255,0.5)";
+
+              return (
+                <tr key={key} style={{ borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+                  <td style={{ padding: "6px 8px", color: "rgba(255,255,255,0.8)" }}>{getFeatureName(key)}</td>
+                  <td style={{ padding: "6px 8px", textAlign: "right", color: "rgba(255,255,255,0.8)" }}>{formatValue(val1)}</td>
+                  <td style={{ padding: "6px 8px", textAlign: "right", color: "rgba(255,255,255,0.8)" }}>{formatValue(val2)}</td>
+                  <td style={{ padding: "6px 8px", textAlign: "right", color: diffColor, fontWeight: 600 }}>{formatDiff(diff)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function IndividualAnalysisCard({ dataPoint, designComparison, date, label, accentColor }) {
+  if (!dataPoint) return null;
+
+  const { prediction, risk_level } = dataPoint;
+  const highRiskFeatures = prediction.high_risk_features || [];
+  const designDeviations = designComparison?.significant_deviations || [];
+
+  return (
+    <div style={{
+      marginTop: "12px",
+      padding: "12px",
+      background: "rgba(0,0,0,0.2)",
+      borderRadius: "8px",
+      border: `1px solid ${accentColor}40`,
+      borderLeft: `3px solid ${accentColor}`
+    }}>
+      <div style={{ fontSize: "11px", fontWeight: 700, color: "#fff", marginBottom: "8px", letterSpacing: "0.1em" }}>
+        {label} - INDIVIDUAL AI ANALYSIS
+      </div>
+      <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.7)", marginBottom: "6px" }}>
+        Date: <span style={{ color: "#fff", fontWeight: 600 }}>{date}</span>
+      </div>
+      <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.7)", marginBottom: "6px" }}>
+        Risk Level: <span style={{ color: getRiskColor(risk_level), fontWeight: 700 }}>{risk_level}</span>
+      </div>
+      <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.7)", marginBottom: "6px" }}>
+        Anomaly Score: <span style={{ color: "#fff", fontWeight: 600 }}>{prediction.anomaly_score.toFixed(4)}</span>
+      </div>
+      <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.7)", marginBottom: "6px" }}>
+        Is Anomaly: <span style={{ color: prediction.is_anomaly ? "#f87171" : "#4ade80", fontWeight: 600 }}>
+          {prediction.is_anomaly ? "YES" : "NO"}
+        </span>
+      </div>
+      
+      {highRiskFeatures.length > 0 && (
+        <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
+          <div style={{ fontSize: "10px", fontWeight: 700, color: "#fff", marginBottom: "4px" }}>
+            HIGH-RISK FEATURES ({highRiskFeatures.length})
+          </div>
+          {highRiskFeatures.slice(0, 5).map((f, idx) => (
+            <div key={idx} style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "2px" }}>
+              {getFeatureName(f.feature)}: <span style={{ color: "#f87171", fontWeight: 600 }}>{f.z_score.toFixed(3)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {designDeviations.length > 0 && (
+        <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
+          <div style={{ fontSize: "10px", fontWeight: 700, color: "#fff", marginBottom: "4px" }}>
+            DESIGN DATA DEVIATIONS ({designDeviations.length})
+          </div>
+          {designDeviations.slice(0, 3).map((d, idx) => (
+            <div key={idx} style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "2px" }}>
+              {getFeatureName(d.feature)}: <span style={{ 
+                color: d.severity === "CRITICAL" ? "#ef4444" : d.severity === "HIGH" ? "#f87171" : "#fbbf24",
+                fontWeight: 600 
+              }}>{d.percent_difference.toFixed(1)}% ({d.severity})</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
+        <div style={{ fontSize: "10px", fontWeight: 700, color: "#fff", marginBottom: "4px" }}>
+          AI ANALYSIS SUMMARY
+        </div>
+        <div style={{ fontSize: "10px", color: "rgba(255,255,255,0.8)", lineHeight: 1.4 }}>
+          {generateIndividualRiskExplanation(dataPoint, designComparison)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DesignDeviationComparison({ designComparison1, designComparison2, date1, date2 }) {
+  if (!designComparison1 || !designComparison2) return null;
+
+  const deviations1 = designComparison1.deviations || {};
+  const deviations2 = designComparison2.deviations || {};
+  const allFeatures = new Set([...Object.keys(deviations1), ...Object.keys(deviations2)]);
+
+  if (allFeatures.size === 0) return null;
+
+  return (
+    <div style={{ marginTop: "12px", padding: "12px", background: "rgba(0,0,0,0.2)", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.1)" }}>
+      <div style={{ fontSize: "11px", fontWeight: 700, color: "#fff", marginBottom: "8px", letterSpacing: "0.1em" }}>
+        DESIGN DATA DEVIATION COMPARISON
+      </div>
+      <div style={{ maxHeight: "250px", overflowY: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "10px" }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.2)" }}>
+              <th style={{ textAlign: "left", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>Parameter</th>
+              <th style={{ textAlign: "right", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>{date1}</th>
+              <th style={{ textAlign: "right", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>{date2}</th>
+              <th style={{ textAlign: "right", padding: "6px 8px", color: "rgba(255,255,255,0.7)", fontWeight: 600 }}>Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {Array.from(allFeatures).map((feature) => {
+              const dev1 = deviations1[feature];
+              const dev2 = deviations2[feature];
+              const pct1 = dev1?.percent_difference || 0;
+              const pct2 = dev2?.percent_difference || 0;
+              const diff = pct2 - pct1;
+              const severity1 = dev1?.severity || "LOW";
+              const severity2 = dev2?.severity || "LOW";
+
+              const getSeverityColor = (severity) => {
+                switch (severity) {
+                  case "CRITICAL": return "#ef4444";
+                  case "HIGH": return "#f87171";
+                  case "MEDIUM": return "#fbbf24";
+                  default: return "rgba(255,255,255,0.5)";
+                }
+              };
+
+              const diffColor = diff > 0 ? "#f87171" : diff < 0 ? "#4ade80" : "rgba(255,255,255,0.5)";
+
+              return (
+                <tr key={feature} style={{ borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+                  <td style={{ padding: "6px 8px", color: "rgba(255,255,255,0.8)" }}>{getFeatureName(feature)}</td>
+                  <td style={{ padding: "6px 8px", textAlign: "right", color: getSeverityColor(severity1), fontWeight: 600 }}>
+                    {pct1.toFixed(1)}%
+                  </td>
+                  <td style={{ padding: "6px 8px", textAlign: "right", color: getSeverityColor(severity2), fontWeight: 600 }}>
+                    {pct2.toFixed(1)}%
+                  </td>
+                  <td style={{ padding: "6px 8px", textAlign: "right", color: diffColor, fontWeight: 600 }}>
+                    {diff > 0 ? '+' : ''}{diff.toFixed(1)}%
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const { width: windowWidth } = useWindowSize();
   const isNarrow = windowWidth < 760;
@@ -1338,6 +1699,7 @@ export default function App() {
   const [statsData, setStatsData] = useState({});
   const [uploading, setUploading] = useState(false);
   const [reportDownloading, setReportDownloading] = useState(false);
+  const [reportDownloadFormat, setReportDownloadFormat] = useState("");
   const [runDownloading, setRunDownloading] = useState({});
   const [visibleLines, setVisibleLines] = useState({});
   const [lockedPoint, setLockedPoint] = useState({});
@@ -1438,6 +1800,8 @@ export default function App() {
   const [reportError, setReportError] = useState("");
 
   const [dataDates, setDataDates] = useState(new Set());
+  const [failureAnalysis, setFailureAnalysis] = useState(null);
+  const [analyzing, setAnalyzing] = useState(false);
   const [selectedStation, setSelectedStation] = useState(null);
   const [selectedUnit, setSelectedUnit] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -1649,7 +2013,8 @@ const closePinnedTooltip = (runId) => {
     return un ? JSON.parse(un).name || JSON.parse(un).id || "" : "";
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try { await api.post("/logout", {}); } catch {}
     localStorage.clear();
     navigation("/");
   };
@@ -1785,9 +2150,104 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
     setDateError(""); setGraph2Date(ds); fetchRunsForDate(ds, 1);
   };
 
+  const extractOperationalData = (runId) => {
+    const dataset = datasets[runId];
+    const boiler = boilerData[runId];
+    const historyItem = history.find(r => r.run_id === runId) || {};
+
+    if (!dataset || !boiler) return null;
+
+    // Extract relevant operational parameters for ML model
+    const operationalData = {
+      load: safeNum(historyItem.load_mw || historyItem.load),
+      coal_flow: safeNum(historyItem.total_coal_flow_tph || historyItem.coal_flow),
+      total_air_flow_tph: safeNum(historyItem.total_air_flow_tph),
+      main_steam_pressure_l: safeNum(boiler.main_steam_pressure_l),
+      main_steam_pressure_r: safeNum(boiler.main_steam_pressure_r),
+      main_steam_flow_l: safeNum(boiler.main_steam_flow_l),
+      main_steam_flow_r: safeNum(boiler.main_steam_flow_r),
+      superheat_spray_l: safeNum(boiler.superheat_spray_l),
+      superheat_spray_r: safeNum(boiler.superheat_spray_r),
+      reheat_spray_l: safeNum(boiler.reheat_spray_l),
+      reheat_spray_r: safeNum(boiler.reheat_spray_r),
+      o2_aph_inlet_pcr_l: safeNum(boiler.o2_aph_inlet_pcr_l),
+      o2_aph_inlet_pcr_r: safeNum(boiler.o2_aph_inlet_pcr_r),
+      wind_box_dp_l: safeNum(boiler.wind_box_dp_l),
+      wind_box_dp_r: safeNum(boiler.wind_box_dp_r),
+      total_pa_flow: safeNum(boiler.total_pa_flow),
+      fg_temp_after_dpsh_l: safeNum(boiler.fg_temp_after_dpsh_l),
+      fg_temp_after_dpsh_r: safeNum(boiler.fg_temp_after_dpsh_r),
+      fg_temp_after_psh_l: safeNum(boiler.fg_temp_after_psh_l),
+      fg_temp_after_psh_r: safeNum(boiler.fg_temp_after_psh_r),
+      fg_temp_after_rh_l: safeNum(boiler.fg_temp_after_rh_l),
+      fg_temp_after_rh_r: safeNum(boiler.fg_temp_after_rh_r),
+      fg_temp_after_hsh_l: safeNum(boiler.fg_temp_after_hsh_l),
+      fg_temp_after_hsh_r: safeNum(boiler.fg_temp_after_hsh_r),
+      fg_temp_after_eco_l: safeNum(boiler.fg_temp_after_eco_l),
+      fg_temp_after_eco_r: safeNum(boiler.fg_temp_after_eco_r),
+      fg_temp_after_aph_l: safeNum(boiler.fg_temp_after_aph_l),
+      fg_temp_after_aph_r: safeNum(boiler.fg_temp_after_aph_r),
+    };
+
+    // Filter out null values
+    Object.keys(operationalData).forEach(key => {
+      if (operationalData[key] === null) {
+        delete operationalData[key];
+      }
+    });
+
+    return operationalData;
+  };
+
+  const runFailureAnalysis = async () => {
+    const runId1 = selected[0];
+    const runId2 = selected[1];
+
+    if (!runId1 || !runId2) {
+      alert("Please select two dates to compare.");
+      return;
+    }
+
+    if (!graph1Date || !graph2Date) {
+      alert("Please select two dates with data available.");
+      return;
+    }
+
+    const data1 = extractOperationalData(runId1);
+    const data2 = extractOperationalData(runId2);
+
+    if (!data1 || !data2) {
+      alert("Operational data not available for one or both runs.");
+      return;
+    }
+
+    setAnalyzing(true);
+    setFailureAnalysis(null);
+
+    try {
+      const response = await mlApi.post("api/compare", {
+        data_point_1: data1,
+        data_point_2: data2
+      });
+
+      setFailureAnalysis({
+        ...response.data,
+        run1_date: graph1Date,
+        run2_date: graph2Date,
+        run1_id: runId1,
+        run2_id: runId2
+      });
+    } catch (error) {
+      console.error("Failure analysis error:", error);
+      alert("Failed to run failure analysis. Make sure the ML backend proxy is available at /ml-api/");
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
   // Re-fetch persisted graph dates after dataDates loads on refresh
   const restoredRef = useRef(false);
-  const chartRefs = useRef({});
+  const runRefs = useRef({});
   useEffect(() => {
     if (dataDates.size === 0 || restoredRef.current) return;
     restoredRef.current = true;
@@ -1797,7 +2257,7 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
     if (saved2 && dataDates.has(saved2)) fetchRunsForDate(saved2, 1);
   }, [dataDates]);
 
-  const handleDownloadSingleRun = async (runId) => {
+  const handleDownloadSingleRun = async (runId, format = "excel") => {
     const dataset = datasets[runId];
     const runMeta = history.find(r => r.run_id === runId) || {};
     const boiler = boilerData[runId];
@@ -1813,15 +2273,19 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
         unitId: getUnitId(),
       });
 
-      // Capture the chart image before downloading
-      const chartEl = chartRefs.current[runId];
-      const chartImageBase64 = await captureChartImage(chartEl);
-
-      await downloadExcelFromBackend(
-        [payload],
-        `FTM_${getStationName()}_Unit${getUnitId()}_${(runMeta.run_date || "").slice(0, 10)}.xlsx`,
-        chartImageBase64
-      );
+      const filenameStem = `FTM_${getStationName()}_Unit${getUnitId()}_${(runMeta.run_date || "").slice(0, 10)}`;
+      const runEl = runRefs.current[runId];
+      const runScreenshotBase64 = runEl ? await captureRunScreenshot(runEl) : null;
+      
+      if (format === "pdf") {
+        downloadPdfReport([payload], `${filenameStem}.pdf`, runScreenshotBase64 ? [runScreenshotBase64] : []);
+      } else {
+        await downloadExcelFromBackend(
+          [payload],
+          `${filenameStem}.xlsx`,
+          runScreenshotBase64 ? [runScreenshotBase64] : null
+        );
+      }
     } catch (err) {
       console.error("Single run download failed:", err);
       alert(`Download failed: ${err.message}`);
@@ -1830,7 +2294,7 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
     }
   };
 
-  const handleDownloadReport = async () => {
+  const handleDownloadReport = async (format = "excel") => {
     setReportError("");
     if (!reportFromDate || !reportToDate) {
       setReportError("Please select both FROM and TO dates."); return;
@@ -1840,6 +2304,7 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
     }
 
     setReportDownloading(true);
+    setReportDownloadFormat(format);
     try {
       const histRes = await api.get("/history", {
         params: { station_id: getStationName(), unit_id: getUnitId() },
@@ -1902,10 +2367,18 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
         });
       });
 
-      await downloadExcelFromBackend(
-        payloads,
-        `FTM_${getStationName()}_Unit${getUnitId()}_${reportFromDate}_to_${reportToDate}.xlsx`
-      );
+      const filenameStem = `FTM_${getStationName()}_Unit${getUnitId()}_${reportFromDate}_to_${reportToDate}`;
+      
+      const runScreenshots = await Promise.all(validRuns.map(async ({ runMeta }) => {
+        const runEl = runRefs.current[runMeta.run_id];
+        return runEl ? await captureRunScreenshot(runEl) : null;
+      }));
+      
+      if (format === "pdf") {
+        downloadPdfReport(payloads, `${filenameStem}.pdf`, runScreenshots.filter(Boolean));
+      } else {
+        await downloadExcelFromBackend(payloads, `${filenameStem}.xlsx`, runScreenshots.filter(Boolean));
+      }
 
       setShowReportModal(false);
       setReportFromDate("");
@@ -1915,6 +2388,7 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
       setReportError(`Failed to generate report: ${err.message}`);
     } finally {
       setReportDownloading(false);
+      setReportDownloadFormat("");
     }
   };
 
@@ -2655,6 +3129,46 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
             )}
           </div>
           <div style={S.sideSection}>
+            <div style={S.secLabel}>AI SLAGGING ANALYSIS</div>
+            <button
+              onClick={runFailureAnalysis}
+              disabled={analyzing || !graph1Date || !graph2Date}
+              style={{
+                ...S.downloadBtn,
+                opacity: (analyzing || !graph1Date || !graph2Date) ? 0.5 : 1,
+                cursor: (analyzing || !graph1Date || !graph2Date) ? "not-allowed" : "pointer",
+              }}
+            >
+              {analyzing ? "ANALYZING..." : "COMPARE & ANALYZE"}
+            </button>
+            {failureAnalysis && (
+              <IndividualAnalysisCard
+                dataPoint={failureAnalysis.data_point_1}
+                designComparison={failureAnalysis.data_point_1.design_comparison}
+                date={graph1Date}
+                label="FTM 1 (GRAPH 1)"
+                accentColor="#4f46e5"
+              />
+            )}
+            {failureAnalysis && (
+              <IndividualAnalysisCard
+                dataPoint={failureAnalysis.data_point_2}
+                designComparison={failureAnalysis.data_point_2.design_comparison}
+                date={graph2Date}
+                label="FTM 2 (GRAPH 2)"
+                accentColor="#d97706"
+              />
+            )}
+            {failureAnalysis && (
+              <DesignDeviationComparison
+                designComparison1={failureAnalysis.data_point_1.design_comparison}
+                designComparison2={failureAnalysis.data_point_2.design_comparison}
+                date1={graph1Date}
+                date2={graph2Date}
+              />
+            )}
+          </div>
+          <div style={S.sideSection}>
             <div style={S.secLabel}>DOWNLOAD REPORT</div>
             <button
               onClick={() => { setShowReportModal(true); setReportError(""); }}
@@ -2798,7 +3312,11 @@ const activeMillLabel =
               const isDownloadingThisRun = !!runDownloading[id];
 
               return (
-                <section key={id} style={{ ...S.runSection, minWidth: 0 }}>
+                <section
+                  key={id}
+                  ref={el => { runRefs.current[id] = el; }}
+                  style={{ ...S.runSection, minWidth: 0 }}
+                >
                   <div style={S.runHeader}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0 }}>
@@ -2836,25 +3354,27 @@ const activeMillLabel =
                         >
                           {viewMode[slotIdx] === "graph" ? "3D" : "GRAPH"}
                         </button>
-                        <button
-                          onClick={() => handleDownloadSingleRun(id)}
+                        <select
+                          aria-label={`Download run ${id} as Excel or PDF`}
+                          title="Choose Excel or PDF download"
+                          value=""
+                          onChange={(event) => {
+                            const format = event.target.value;
+                            if (format) handleDownloadSingleRun(id, format);
+                          }}
                           disabled={isDownloadingThisRun}
                           style={{
                             ...S.downloadRunBtn,
                             opacity: isDownloadingThisRun ? 0.65 : 1,
                             cursor: isDownloadingThisRun ? "not-allowed" : "pointer",
+                            minWidth: "92px",
+                            paddingRight: "6px",
                           }}
-                          title="Download this run as Excel"
                         >
-                          {isDownloadingThisRun ? (
-                            <span style={{ display: "inline-block", width: "9px", height: "9px", border: "1.5px solid rgba(113, 251, 163, 0.3)", borderTopColor: "#77ffb4", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
-                          ) : (
-                            <svg width="10" height="10" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.8">
-                              <path d="M7 1v8M4 10l3 3 3-3M2 13h10" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
-                          )}
-                          {isDownloadingThisRun ? "…" : "XLSX"}
-                        </button>
+                          <option value="" disabled>{isDownloadingThisRun ? "…" : "DOWNLOAD"}</option>
+                          <option value="excel">Excel (.xlsx)</option>
+                          <option value="pdf">PDF (.pdf)</option>
+                        </select>
                         {isAdmin && (
                           <div style={{ display: "flex", gap: "6px" }}>
                             <button
@@ -3330,8 +3850,8 @@ const activeMillLabel =
   </div>
 </div>
 
-                      <div ref={el => { chartRefs.current[id] = el; }} style={{ width: "100%", height: CHART_HEIGHT, position: "relative" }}>
-                        <ResponsiveContainer width="100%" height="100%">
+                      <div style={{ width: "100%", minWidth: 0, height: CHART_HEIGHT, minHeight: CHART_HEIGHT, position: "relative" }}>
+                        <MeasuredResponsiveChart height={CHART_HEIGHT}>
                            {lockedPoint[id] && (
                           <div
                             style={{
@@ -3591,7 +4111,7 @@ const activeMillLabel =
 )}
                           </LineChart>
 
-                        </ResponsiveContainer>
+                        </MeasuredResponsiveChart>
 
                       </div>
 
@@ -3779,7 +4299,7 @@ const activeMillLabel =
               <div>
                 <div style={{ fontFamily: "Inter, sans-serif", fontSize: "22px", letterSpacing: "0.1em", color: "#000000" }}>DOWNLOAD REPORT</div>
                 <div style={{ fontFamily: "Inter, sans-serif", fontSize: "12px", color: "#000", marginTop: "3px", letterSpacing: "0.08em" }}>
-                  Single Excel file with separate sheets for each run
+                  Download the selected runs as an Excel workbook or PDF report
                 </div>
               </div>
               <button onClick={() => setShowReportModal(false)} style={{ border: "1px solid #eee", background: "#fff", borderRadius: "10px", width: "32px", height: "32px", cursor: "pointer", color: "#000", fontSize: "16px", display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
@@ -3802,26 +4322,28 @@ const activeMillLabel =
             <div style={{ fontFamily: "'Inter',sans-serif", fontSize: "11px", color: "#000", letterSpacing: "0.06em", marginBottom: "14px", padding: "8px 10px", background: "#f5f4ff", borderRadius: "6px" }}>
               Station: <strong style={{ color: "#000" }}>{getStationName() || "—"}</strong> · Unit: <strong style={{ color: "#000" }}>{getUnitName() || "—"}</strong>
             </div>
-            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" }}>
               <button onClick={() => setShowReportModal(false)} style={S.secondaryBtn}>CANCEL</button>
               <button
-                onClick={handleDownloadReport}
+                onClick={() => handleDownloadReport("pdf")}
                 disabled={reportDownloading}
-                style={{ ...S.primaryBtn, opacity: reportDownloading ? 0.7 : 1, display: "flex", alignItems: "center", gap: "6px" }}
+                style={{ ...S.secondaryBtn, opacity: reportDownloading ? 0.7 : 1, display: "flex", alignItems: "center", gap: "6px" }}
               >
-                {reportDownloading ? (
+                {reportDownloading && reportDownloadFormat === "pdf" ? (
                   <>
                     <span style={{ display: "inline-block", width: "10px", height: "10px", border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#fff", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />
                     GENERATING…
                   </>
                 ) : (
-                  <>
-                    <svg width="11" height="11" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-                      <path d="M7 1v8M4 10l3 3 3-3M2 13h10" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                    DOWNLOAD XLSX
-                  </>
+                  "DOWNLOAD PDF"
                 )}
+              </button>
+              <button
+                onClick={() => handleDownloadReport("excel")}
+                disabled={reportDownloading}
+                style={{ ...S.primaryBtn, opacity: reportDownloading ? 0.7 : 1, display: "flex", alignItems: "center", gap: "6px" }}
+              >
+                {reportDownloading && reportDownloadFormat === "excel" ? "GENERATING…" : "DOWNLOAD EXCEL"}
               </button>
             </div>
           </div>
@@ -4731,7 +5253,9 @@ const S = {
   },
   
   // Enhanced chart panel
-  chartPanel: { 
+  chartPanel: {
+    width: "100%",
+    minWidth: 0,
     padding: "16px", 
     background: "#ffffff", 
     borderRadius: "12px",

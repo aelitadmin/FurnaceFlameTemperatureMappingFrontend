@@ -1,175 +1,83 @@
-/**
- * furnaceCrypto.js
- * ================
- * Browser-side counterpart to the server's crypto.py.
- *
- * Usage
- * -----
- *   import { initCrypto, encryptRequest, decryptResponse } from './furnaceCrypto.js';
- *
- *   // Call once at app start — pass the shared transit key as hex or base64url
- *   await initCrypto(import.meta.env.VITE_TRANSIT_KEY);
- *
- *   // Encrypt a request body
- *   const body = await encryptRequest({ station_id: 1, unit_id: 2 });
- *   const res  = await fetch('/history', { method: 'POST', body: JSON.stringify(body),
- *                                           headers: { 'Content-Type': 'application/json' } });
- *
- *   // Decrypt the response
- *   const data = await decryptResponse(res);
- */
+const AES_GCM_TAG_LENGTH = 16;
+const AES_GCM_NONCE_LENGTH = 12;
 
-// ─── Internal state ──────────────────────────────────────────
-let _transitKey = null;   // Request key (AES-GCM, 256-bit)
-let _transitOutKey = null; // Response key (AES-GCM, 256-bit)
-
-// ─────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────
-
-function _b64ToBytes(b64) {
-  // Handles both standard and URL-safe base64
-  const std = b64.replace(/-/g, '+').replace(/_/g, '/');
-  const bin = atob(std);
-  return Uint8Array.from(bin, c => c.charCodeAt(0));
+export async function initCrypto(transitKeyBase64, transitOutKeyBase64) {
+  const transitKey = base64ToBytes(transitKeyBase64);
+  const transitOutKey = base64ToBytes(transitOutKeyBase64 || transitKeyBase64);
+  return { transitKey, transitOutKey };
 }
 
-function _bytesToB64(bytes) {
-  let bin = '';
-  bytes.forEach(b => (bin += String.fromCharCode(b)));
-  return btoa(bin);
+export async function encryptRequest(data, cryptoState) {
+  const nonce = crypto.getRandomValues(new Uint8Array(AES_GCM_NONCE_LENGTH));
+  const plaintext = new TextEncoder().encode(JSON.stringify(data));
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    cryptoState.transitKey,
+    'AES-GCM',
+    false,
+    ['encrypt']
+  );
+
+  const encrypted = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: nonce },
+    key,
+    plaintext
+  );
+
+  const ct = new Uint8Array(encrypted.slice(0, -AES_GCM_TAG_LENGTH));
+  const tag = new Uint8Array(encrypted.slice(-AES_GCM_TAG_LENGTH));
+
+  return {
+    iv: bytesToBase64(nonce),
+    tag: bytesToBase64(tag),
+    ct: bytesToBase64(ct)
+  };
 }
 
-function _hexToBytes(hex) {
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < hex.length; i += 2)
-    bytes[i / 2] = parseInt(hex.slice(i, i + 2), 16);
+export async function decryptEnvelope(encryptedData, cryptoState) {
+  const iv = base64ToBytes(encryptedData.iv);
+  const tag = base64ToBytes(encryptedData.tag);
+  const ct = base64ToBytes(encryptedData.ct);
+
+  const ciphertext = new Uint8Array(ct.length + tag.length);
+  ciphertext.set(ct);
+  ciphertext.set(tag, ct.length);
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    cryptoState.transitOutKey,
+    'AES-GCM',
+    false,
+    ['decrypt']
+  );
+
+  const decrypted = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: iv },
+    key,
+    ciphertext
+  );
+
+  const plaintext = new TextDecoder().decode(decrypted);
+  return JSON.parse(plaintext);
+}
+
+function base64ToBytes(base64) {
+  const normalized = base64.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+  const binaryString = atob(padded);
+  const bytes = new Uint8Array(binaryString.length);
+  for (let i = 0; i < binaryString.length; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
   return bytes;
 }
 
-function _parseKey(keyStr) {
-  // Accept hex (64 chars) or base64url / base64 (44 chars)
-  if (/^[0-9a-fA-F]{64}$/.test(keyStr)) return _hexToBytes(keyStr);
-  return _b64ToBytes(keyStr);
-}
-
-// ─────────────────────────────────────────────────────────────
-// initCrypto(keyStr)
-// ─────────────────────────────────────────────────────────────
-/**
- * Import the shared transit key into WebCrypto.
- *
- * @param {string} keyStr  — 32-byte key as hex (64 chars) or base64url (44 chars).
- */
-export async function initCrypto(keyStr, outKeyStr = keyStr) {
-  if (!keyStr) throw new Error('Set VITE_TRANSIT_KEY in the frontend environment.');
-  if (!outKeyStr) throw new Error('Set VITE_TRANSIT_OUT_KEY in the frontend environment.');
-
-  const importAesKey = async (value, label) => {
-    const raw = _parseKey(value);
-    if (raw.length !== 32) throw new Error(`${label} must be exactly 32 bytes.`);
-    return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
-  };
-  [_transitKey, _transitOutKey] = await Promise.all([
-    importAesKey(keyStr, 'Transit key'),
-    importAesKey(outKeyStr, 'Transit output key'),
-  ]);
-}
-
-// ─────────────────────────────────────────────────────────────
-// encryptRequest(data)  — Layer 1 (Transit-IN)
-// ─────────────────────────────────────────────────────────────
-/**
- * Encrypt a JS object so the server's transit-IN middleware can decrypt it.
- *
- * @param {*}      data  — JSON-serialisable value.
- * @returns {Object}     — { iv, tag, ct } (all base64-encoded).
- */
-export async function encryptRequest(data) {
-  if (!_transitKey) throw new Error('Call initCrypto() first.');
-
-  const plaintext = new TextEncoder().encode(JSON.stringify(data));
-  const iv = crypto.getRandomValues(new Uint8Array(12));   // 96-bit nonce
-
-  // AES-GCM encrypt → returns CT || TAG (tag is last 16 bytes)
-  const ctWithTag = new Uint8Array(
-    await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, _transitKey, plaintext)
-  );
-
-  const ct  = ctWithTag.slice(0, -16);
-  const tag = ctWithTag.slice(-16);
-
-  return {
-    iv:  _bytesToB64(iv),
-    tag: _bytesToB64(tag),
-    ct:  _bytesToB64(ct),
-  };
-}
-
-// ─────────────────────────────────────────────────────────────
-// decryptResponse(response)  — Layer 3 (Transit-OUT)
-// ─────────────────────────────────────────────────────────────
-/**
- * Decrypt an encrypted response from the server.
- *
- * @param {Response} response  — fetch() Response object.
- * @returns {*}                — Parsed JS value.
- */
-export async function decryptResponse(response) {
-  if (!_transitOutKey) throw new Error('Call initCrypto() first.');
-
-  const envelope = await response.json();
-  return decryptEnvelope(envelope);
-}
-
-export async function decryptEnvelope(envelope) {
-  if (!_transitOutKey) throw new Error('Call initCrypto() first.');
-
-  if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) ||
-      typeof envelope.iv !== 'string' || typeof envelope.ct !== 'string' ||
-      typeof envelope.tag !== 'string') {
-    throw new Error('API returned an unencrypted or invalid response; encrypted JSON is required.');
+function bytesToBase64(bytes) {
+  const chunkSize = 0x8000;
+  let binaryString = "";
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binaryString += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
   }
-
-  const iv  = _b64ToBytes(envelope.iv);
-  const tag = _b64ToBytes(envelope.tag);
-  const ct  = _b64ToBytes(envelope.ct);
-
-  // Reconstruct CT || TAG as expected by WebCrypto
-  const ctWithTag = new Uint8Array(ct.length + tag.length);
-  ctWithTag.set(ct);
-  ctWithTag.set(tag, ct.length);
-
-  const plaintext = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv },
-    _transitOutKey,
-    ctWithTag
-  );
-
-  return JSON.parse(new TextDecoder().decode(plaintext));
-}
-
-// ─────────────────────────────────────────────────────────────
-// Convenience: encrypted fetch wrapper
-// ─────────────────────────────────────────────────────────────
-/**
- * Drop-in replacement for fetch() that transparently encrypts JSON bodies
- * and decrypts JSON responses.
- *
- * @example
- *   const data = await encFetch('/history/5/boiler-params');
- *   const data = await encFetch('/upload', { method: 'POST', encBody: { foo: 1 } });
- */
-export async function encFetch(url, options = {}) {
-  const { encBody, ...rest } = options;
-  const headers = { ...(rest.headers || {}) };
-
-  if (encBody !== undefined) {
-    const encrypted = await encryptRequest(encBody);
-    rest.body = JSON.stringify(encrypted);
-    headers['Content-Type'] = 'application/json';
-  }
-
-  const response = await fetch(url, { ...rest, headers });
-  return decryptResponse(response);
+  return btoa(binaryString);
 }

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import img from "./assets/abhitech-logo.png";
+import api from "./api";
 
 /* ─────────────────────────────────────────────
    Enhanced Inline CSS injected once into <head>
@@ -591,7 +592,7 @@ export default function StationSelect() {
     }
   };
 
-  const handleLogout = () => { localStorage.clear(); navigate("/"); };
+  const handleLogout = async () => { try { await api.post("/logout", {}); } catch {} localStorage.clear(); navigate("/"); };
 
   const isAdmin = userLocation === "all";
   const canProceed = !!(selectedStation && selectedUnit);

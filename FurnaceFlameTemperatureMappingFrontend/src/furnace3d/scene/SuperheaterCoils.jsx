@@ -8,10 +8,10 @@ export default function SuperheaterCoils({ dimensions, boilerParams }) {
   const { width, depth, height } = dimensions;
   const banks = useMemo(() => {
     const configs = [
-      { id: "dpsh", x: width * 0.0, y: height * 0.89, h: height * 0.23 },
-      { id: "psh", x: width * 0.30, y: height * 0.90, h: height * 0.20 },
-      { id: "rh", x: width * 0.60, y: height * 0.90, h: height * 0.20 },
-      { id: "hsh", x: width * 0.90, y: height * 0.89, h: height * 0.23 },
+      { id: "dpsh", x: width * -0.02, y: height * 0.89, h: height * 0.23 },
+      { id: "psh", x: width * 0.28, y: height * 0.90, h: height * 0.20 },
+      { id: "rh", x: width * 0.58, y: height * 0.90, h: height * 0.20 },
+      { id: "hsh", x: width * 0.88, y: height * 0.89, h: height * 0.23 },
     ];
     const casingWidth = width * 0.15;
     const casingDepth = depth * 0.5;

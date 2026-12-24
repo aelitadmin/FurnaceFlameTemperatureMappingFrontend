@@ -533,6 +533,8 @@ async def shutdown_event():
 
 if __name__ == "__main__":
     import uvicorn
-    
-    logger.info("Starting FTM Anomaly Detection API server...")
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+
+    api_host = os.getenv("API_HOST", "0.0.0.0")
+    api_port = int(os.getenv("API_PORT", "8173"))
+    logger.info("Starting FTM Anomaly Detection API server on %s:%s...", api_host, api_port)
+    uvicorn.run(app, host=api_host, port=api_port, log_level="info")

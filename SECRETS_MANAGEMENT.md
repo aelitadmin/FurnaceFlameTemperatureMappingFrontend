@@ -71,7 +71,7 @@ const response = await api.post('/predict', { temperature: 1200 });
 async def predict(data: dict):
     ml_api_key = os.getenv('ML_API_KEY')  # Server-side secret
     response = requests.post(
-        'http://localhost:8000/predict',
+        'http://localhost:8173/predict',
         json=data,
         headers={'Authorization': f'Bearer {ml_api_key}'}
     )
@@ -88,7 +88,7 @@ Set environment variables server-side instead of in frontend code.
 [Service]
 Environment="TRANSIT_KEY=your-actual-key"
 Environment="TRANSIT_OUT_KEY=your-actual-out-key"
-Environment="ML_API_URL=http://localhost:8000"
+Environment="ML_API_URL=http://localhost:8173"
 ```
 
 **Docker:**

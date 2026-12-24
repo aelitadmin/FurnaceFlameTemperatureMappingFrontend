@@ -216,20 +216,11 @@ const LoginPage = () => {
       alert("Please enter your password.");
       return;
     }
-    if (password.length < 6) {
-      alert("Password must be at least 6 characters.");
-      return;
-    }
-    if (password.length > 128) {
-      alert("Password is too long (max 128 characters).");
-      return;
-    }
 
     setLoading(true);
     try {
       const response = await api.post("/login", { username, password });
       const data = response.data;
-      console.log(data);
 
       if (data.location === null) {
         alert("Invalid username or password.");
@@ -237,6 +228,9 @@ const LoginPage = () => {
         return;
       }
 
+      // Token is now stored in httpOnly cookie by the backend
+      // Keep display preferences locally; the session credential stays in an HttpOnly cookie.
+      localStorage.removeItem("authToken"); // Clear any legacy browser-stored JWT.
       localStorage.setItem("username", data.username);
       localStorage.setItem("location", data.location);
       localStorage.setItem("role", data.role);
