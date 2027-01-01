@@ -17,9 +17,65 @@ import { useNavigate } from "react-router-dom";
 import Furnace3DView from "./furnace3d/Furnace3DView";
 import { CameraSyncProvider } from "./furnace3d/CameraSync";
 import { setTemperatureScaleRange } from "./furnace3d/utils/temperatureScale";
-import { downloadPdfReport } from "./export/pdfReport";
+async function downloadPdfFromBackend(runsArray, fallbackFilename = "FTM_export.pdf", runScreenshotsBase64 = null) {
+  try {
+    const payload = {
+      runs: runsArray,
+      ...(runScreenshotsBase64?.length
+        ? { run_screenshots_base64: runScreenshotsBase64 }
+        : {}),
+    };
 
+    const response = await api.post("/generate-pdf", payload, { responseType: "blob" });
+    const disposition = response.headers["content-disposition"] || "";
+    const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+    let filename = fallbackFilename;
+    if (match && match[1]) filename = match[1].replace(/['"]/g, "");
 
+    const url = window.URL.createObjectURL(response.data);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    }, 100);
+    return true;
+  } catch (error) {
+    console.error("PDF download failed:", error);
+    let detail = "";
+    const data = error?.response?.data;
+
+    if (data instanceof Blob) {
+      detail = await data.text();
+    } else if (typeof data === "string") {
+      detail = data;
+    } else if (data) {
+      detail =
+        data.message ||
+        data.detail ||
+        data.error ||
+        (typeof data.errors === "object" ? JSON.stringify(data.errors) : data.errors) ||
+        JSON.stringify(data);
+    }
+
+    try {
+      if (detail) {
+        const parsed = JSON.parse(detail);
+        detail = parsed.message || parsed.detail || parsed.error || detail;
+      }
+    } catch {
+      // detail is already plain text
+    }
+
+    const status = error?.response?.status;
+    throw new Error(
+      detail ||
+      (status ? `Request failed with status code ${status}` : error?.message || "Unknown PDF generation error")
+    );
+  }
+}
 
 // ─── TEMPERATURE ALERT GLOW (>1350) ────────────────────────────
 const TEMP_ALERT_THRESHOLD = 1350;
@@ -431,21 +487,36 @@ function buildUploadPayload2(draft) {
 }
 
 // ─── BACKEND EXCEL DOWNLOAD HELPER ────────────────────────────
+let html2canvasLoaded = false;
+
 async function loadScript(src) {
   if (document.querySelector(`script[src="${src}"]`)) return;
   return new Promise((resolve, reject) => {
     const s = document.createElement("script");
     s.src = src;
-    s.onload = resolve;
+    s.onload = () => {
+      // Wait a bit to ensure the library is available on window
+      setTimeout(resolve, 100);
+    };
     s.onerror = reject;
     document.head.appendChild(s);
   });
 }
 
 async function captureRunScreenshot(runEl) {
-  if (!runEl) throw new Error("The run card is not available for screenshot capture.");
+  if (!runEl) return null;
   try {
-    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+    if (!html2canvasLoaded) {
+      await loadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+      html2canvasLoaded = true;
+    }
+    
+    // Check if html2canvas is available
+    if (typeof window.html2canvas !== 'function') {
+      console.warn("html2canvas not available, skipping screenshot");
+      return null;
+    }
+    
     const canvas = await window.html2canvas(runEl, {
       backgroundColor: "#ffffff",
       scale: 1.5,
@@ -455,8 +526,8 @@ async function captureRunScreenshot(runEl) {
     });
     return canvas.toDataURL("image/png").split(",")[1];
   } catch (err) {
-    console.error("Run screenshot capture failed:", err);
-    throw err;
+    console.warn("Run screenshot capture failed:", err);
+    return null; // Return null instead of throwing, allow download to continue without screenshot
   }
 }
 
@@ -483,7 +554,36 @@ async function downloadExcelFromBackend(runsArray, fallbackFilename = "FTM_expor
     return true;
   } catch (error) {
     console.error("Download failed:", error);
-    throw error;
+    let detail = "";
+    const data = error?.response?.data;
+
+    if (data instanceof Blob) {
+      detail = await data.text();
+    } else if (typeof data === "string") {
+      detail = data;
+    } else if (data) {
+      detail =
+        data.message ||
+        data.detail ||
+        data.error ||
+        (typeof data.errors === "object" ? JSON.stringify(data.errors) : data.errors) ||
+        JSON.stringify(data);
+    }
+
+    try {
+      if (detail) {
+        const parsed = JSON.parse(detail);
+        detail = parsed.message || parsed.detail || parsed.error || detail;
+      }
+    } catch {
+      // detail is already plain text
+    }
+
+    const status = error?.response?.status;
+    throw new Error(
+      detail ||
+      (status ? `Request failed with status code ${status}` : error?.message || "Unknown report generation error")
+    );
   }
 }
 
@@ -1533,12 +1633,72 @@ function BoilerComparisonTable({ featureDifferences, date1, date2 }) {
   );
 }
 
-function IndividualAnalysisCard({ dataPoint, designComparison, date, label, accentColor }) {
+function GraphComparisonToggleButton({ showComparison, onToggle }) {
+  return (
+    <button
+      onClick={onToggle}
+      style={{
+        width: "100%",
+        padding: "10px 16px",
+        marginTop: "12px",
+        marginBottom: "8px",
+        background: "rgba(139, 92, 246, 0.2)",
+        border: "1px solid rgba(139, 92, 246, 0.4)",
+        borderRadius: "8px",
+        color: "#fff",
+        fontSize: "11px",
+        fontWeight: 600,
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: "8px",
+        transition: "all 0.2s ease",
+        letterSpacing: "0.5px"
+      }}
+      onMouseEnter={(e) => {
+        e.target.style.background = "rgba(139, 92, 246, 0.3)";
+        e.target.style.borderColor = "rgba(139, 92, 246, 0.6)";
+      }}
+      onMouseLeave={(e) => {
+        e.target.style.background = "rgba(139, 92, 246, 0.2)";
+        e.target.style.borderColor = "rgba(139, 92, 246, 0.4)";
+      }}
+    >
+      <span style={{ fontSize: "10px", transition: "transform 0.2s ease" }}>
+        {showComparison ? "▼" : "▶"}
+      </span>
+      <span>
+        {showComparison ? "Hide Graph 1 vs Graph 2 Comparison" : "Show Graph 1 vs Graph 2 Comparison"}
+      </span>
+    </button>
+  );
+}
+
+function aiSummaryCardInteraction(onOpen, label) {
+  if (!onOpen) return {};
+
+  return {
+    role: "button",
+    tabIndex: 0,
+    "aria-label": `Open ${label}`,
+    onClick: onOpen,
+    onKeyDown: (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        onOpen();
+      }
+    },
+  };
+}
+
+function IndividualAnalysisCard({ dataPoint, designComparison, date, label, accentColor, onOpen }) {
   if (!dataPoint) return null;
 
   const { prediction, risk_level } = dataPoint;
   const highRiskFeatures = prediction.high_risk_features || [];
-  const designDeviations = designComparison?.significant_deviations || [];
+  const designDeviations = designComparison?.deviations || {};
+  const deviationKeys = Object.keys(designDeviations);
 
   return (
     <div style={{
@@ -1547,10 +1707,11 @@ function IndividualAnalysisCard({ dataPoint, designComparison, date, label, acce
       background: "rgba(0,0,0,0.2)",
       borderRadius: "8px",
       border: `1px solid ${accentColor}40`,
-      borderLeft: `3px solid ${accentColor}`
-    }}>
+      borderLeft: `3px solid ${accentColor}`,
+      cursor: onOpen ? "pointer" : undefined,
+    }} {...aiSummaryCardInteraction(onOpen, `${label} AI summary`)}>
       <div style={{ fontSize: "11px", fontWeight: 700, color: "#fff", marginBottom: "8px", letterSpacing: "0.1em" }}>
-        {label} - INDIVIDUAL AI ANALYSIS
+        {label} - INDIVIDUAL SLAGGING ANALYSIS
       </div>
       <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.7)", marginBottom: "6px" }}>
         Date: <span style={{ color: "#fff", fontWeight: 600 }}>{date}</span>
@@ -1580,19 +1741,24 @@ function IndividualAnalysisCard({ dataPoint, designComparison, date, label, acce
         </div>
       )}
 
-      {designDeviations.length > 0 && (
+      {deviationKeys.length > 0 && (
         <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
           <div style={{ fontSize: "10px", fontWeight: 700, color: "#fff", marginBottom: "4px" }}>
-            DESIGN DATA DEVIATIONS ({designDeviations.length})
+            DESIGN DATA DEVIATIONS ({deviationKeys.length})
           </div>
-          {designDeviations.slice(0, 3).map((d, idx) => (
-            <div key={idx} style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "2px" }}>
-              {getFeatureName(d.feature)}: <span style={{ 
-                color: d.severity === "CRITICAL" ? "#ef4444" : d.severity === "HIGH" ? "#f87171" : "#fbbf24",
-                fontWeight: 600 
-              }}>{d.percent_difference.toFixed(1)}% ({d.severity})</span>
-            </div>
-          ))}
+          <div style={{ maxHeight: "200px", overflowY: "auto" }}>
+            {deviationKeys.map((feature, idx) => {
+              const d = designDeviations[feature];
+              return (
+                <div key={idx} style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "2px" }}>
+                  {getFeatureName(feature)}: <span style={{ 
+                    color: d.severity === "CRITICAL" ? "#ef4444" : d.severity === "HIGH" ? "#f87171" : d.severity === "MEDIUM" ? "#fbbf24" : "rgba(255,255,255,0.7)",
+                    fontWeight: 600 
+                  }}>{d.percent_difference.toFixed(1)}% ({d.severity})</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1608,7 +1774,7 @@ function IndividualAnalysisCard({ dataPoint, designComparison, date, label, acce
   );
 }
 
-function DesignDeviationComparison({ designComparison1, designComparison2, date1, date2 }) {
+function DesignDeviationComparison({ designComparison1, designComparison2, date1, date2, onOpen }) {
   if (!designComparison1 || !designComparison2) return null;
 
   const deviations1 = designComparison1.deviations || {};
@@ -1618,7 +1784,17 @@ function DesignDeviationComparison({ designComparison1, designComparison2, date1
   if (allFeatures.size === 0) return null;
 
   return (
-    <div style={{ marginTop: "12px", padding: "12px", background: "rgba(0,0,0,0.2)", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.1)" }}>
+    <div
+      style={{
+        marginTop: "12px",
+        padding: "12px",
+        background: "rgba(0,0,0,0.2)",
+        borderRadius: "8px",
+        border: "1px solid rgba(255,255,255,0.1)",
+        cursor: onOpen ? "pointer" : undefined,
+      }}
+      {...aiSummaryCardInteraction(onOpen, "design deviation comparison")}
+    >
       <div style={{ fontSize: "11px", fontWeight: 700, color: "#fff", marginBottom: "8px", letterSpacing: "0.1em" }}>
         DESIGN DATA DEVIATION COMPARISON
       </div>
@@ -1675,6 +1851,136 @@ function DesignDeviationComparison({ designComparison1, designComparison2, date1
   );
 }
 
+function GraphVsGraphAIComparison({ failureAnalysis, graph1Date, graph2Date, onOpen }) {
+  if (!failureAnalysis) return null;
+
+  const { comparison_summary, feature_differences, significant_changes, average_load_scenario } = failureAnalysis;
+
+  const getTrendColor = (trend) => {
+    switch (trend) {
+      case "IMPROVED": return "#4ade80";
+      case "DEGRADED": return "#f87171";
+      default: return "#fbbf24";
+    }
+  };
+
+  const getTrendIcon = (trend) => {
+    switch (trend) {
+      case "IMPROVED": return "↑";
+      case "DEGRADED": return "↓";
+      default: return "→";
+    }
+  };
+
+  return (
+    <div style={{
+      marginTop: "12px",
+      padding: "12px",
+      background: "rgba(0,0,0,0.2)",
+      borderRadius: "8px",
+      border: "1px solid rgba(255,255,255,0.1)",
+      borderLeft: "3px solid #8b5cf6",
+      cursor: onOpen ? "pointer" : undefined,
+    }} {...aiSummaryCardInteraction(onOpen, "graph comparison AI summary")}>
+      <div style={{ fontSize: "11px", fontWeight: 700, color: "#fff", marginBottom: "8px", letterSpacing: "0.1em" }}>
+        GRAPH 1 VS GRAPH 2 - AI COMPARISON
+      </div>
+
+      {/* Overall Risk Trend */}
+      <div style={{ fontSize: "11px", color: "rgba(255,255,255,0.7)", marginBottom: "6px" }}>
+        Risk Trend: <span style={{ color: getTrendColor(comparison_summary.risk_trend), fontWeight: 700 }}>
+          {getTrendIcon(comparison_summary.risk_trend)} {comparison_summary.risk_trend}
+        </span>
+      </div>
+      <div style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "8px" }}>
+        Anomaly Score: <span style={{ color: "#fff", fontWeight: 600 }}>
+          {comparison_summary.anomaly_score_1?.toFixed(3)} → {comparison_summary.anomaly_score_2?.toFixed(3)}
+        </span>
+      </div>
+
+      {/* Key Metrics */}
+      <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
+        <div style={{ fontSize: "10px", fontWeight: 700, color: "#fff", marginBottom: "6px" }}>
+          RISK LEVELS
+        </div>
+        <div style={{ display: "flex", gap: "12px", marginBottom: "8px" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: "9px", color: "rgba(255,255,255,0.6)", marginBottom: "2px" }}>GRAPH 1</div>
+            <div style={{ fontSize: "11px", color: "#fff", fontWeight: 600 }}>
+              {failureAnalysis.data_point_1?.risk_level}
+            </div>
+            <div style={{ fontSize: "9px", color: "rgba(255,255,255,0.5)" }}>
+              {comparison_summary.high_risk_features_in_point_1} high-risk
+            </div>
+          </div>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: "9px", color: "rgba(255,255,255,0.6)", marginBottom: "2px" }}>GRAPH 2</div>
+            <div style={{ fontSize: "11px", color: "#fff", fontWeight: 600 }}>
+              {failureAnalysis.data_point_2?.risk_level}
+            </div>
+            <div style={{ fontSize: "9px", color: "rgba(255,255,255,0.5)" }}>
+              {comparison_summary.high_risk_features_in_point_2} high-risk
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Significant Changes Detected by AI */}
+      {significant_changes && significant_changes.length > 0 && (
+        <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
+          <div style={{ fontSize: "10px", fontWeight: 700, color: "#fff", marginBottom: "4px" }}>
+            SIGNIFICANT CHANGES ({significant_changes.length})
+          </div>
+          <div style={{ maxHeight: "150px", overflowY: "auto" }}>
+            {significant_changes.slice(0, 6).map((change, idx) => (
+              <div key={idx} style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "2px" }}>
+                {getFeatureName(change.feature)}: <span style={{
+                  color: change.severity === "HIGH" ? "#f87171" : "#fbbf24",
+                  fontWeight: 600
+                }}>
+                  {change.percent_change > 0 ? '+' : ''}{change.percent_change.toFixed(1)}%
+                </span>
+              </div>
+            ))}
+            {significant_changes.length > 6 && (
+              <div style={{ fontSize: "9px", color: "rgba(255,255,255,0.5)" }}>
+                +{significant_changes.length - 6} more
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Average Load Scenario Prediction */}
+      {average_load_scenario && (
+        <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid rgba(255,255,255,0.1)" }}>
+          <div style={{ fontSize: "10px", fontWeight: 700, color: "#fff", marginBottom: "4px" }}>
+            AVG LOAD PREDICTION
+          </div>
+          <div style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "2px" }}>
+            Load: <span style={{ color: "#fff", fontWeight: 600 }}>{average_load_scenario.load?.toFixed(1)} MW</span>
+          </div>
+          <div style={{ fontSize: "10px", color: "rgba(255,255,255,0.7)", marginBottom: "2px" }}>
+            Predicted Risk: <span style={{
+              fontWeight: 600,
+              color: average_load_scenario.risk_level === "HIGH" ? "#f87171" :
+                     average_load_scenario.risk_level === "MEDIUM" ? "#fbbf24" :
+                     average_load_scenario.risk_level === "CRITICAL" ? "#ef4444" : "#4ade80"
+            }}>
+              {average_load_scenario.risk_level}
+            </span>
+          </div>
+          {average_load_scenario.prediction && (
+            <div style={{ fontSize: "9px", color: "rgba(255,255,255,0.6)" }}>
+              Anomaly Score: {average_load_scenario.prediction.anomaly_score?.toFixed(3)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const { width: windowWidth } = useWindowSize();
   const isNarrow = windowWidth < 760;
@@ -1689,6 +1995,7 @@ export default function App() {
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [showIngestModal, setShowIngestModal] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
+  const [aiSummaryModal, setAiSummaryModal] = useState(null);
   const [history, setHistory] = useState([]);
   const [selected, setSelected] = useState(() => {
     try { return JSON.parse(localStorage.getItem("ftm_selected") || "[]"); } catch { return []; }
@@ -1703,6 +2010,15 @@ export default function App() {
   const [runDownloading, setRunDownloading] = useState({});
   const [visibleLines, setVisibleLines] = useState({});
   const [lockedPoint, setLockedPoint] = useState({});
+  useEffect(() => {
+    if (!aiSummaryModal) return undefined;
+
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setAiSummaryModal(null);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [aiSummaryModal]);
   const [globalScaleSettings, setGlobalScaleSettings] = useState({
   autoScale: true,
   min: "",
@@ -1802,6 +2118,7 @@ export default function App() {
   const [dataDates, setDataDates] = useState(new Set());
   const [failureAnalysis, setFailureAnalysis] = useState(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [showGraphComparison, setShowGraphComparison] = useState(false);
   const [selectedStation, setSelectedStation] = useState(null);
   const [selectedUnit, setSelectedUnit] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -2239,7 +2556,8 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
       });
     } catch (error) {
       console.error("Failure analysis error:", error);
-      alert("Failed to run failure analysis. Make sure the ML backend proxy is available at /ml-api/");
+      const detail = error.response?.data?.detail || error.response?.data?.message || error.message;
+      alert(`Failure analysis failed: ${detail}`);
     } finally {
       setAnalyzing(false);
     }
@@ -2276,9 +2594,13 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
       const filenameStem = `FTM_${getStationName()}_Unit${getUnitId()}_${(runMeta.run_date || "").slice(0, 10)}`;
       const runEl = runRefs.current[runId];
       const runScreenshotBase64 = runEl ? await captureRunScreenshot(runEl) : null;
-      
+
       if (format === "pdf") {
-        downloadPdfReport([payload], `${filenameStem}.pdf`, runScreenshotBase64 ? [runScreenshotBase64] : []);
+        await downloadPdfFromBackend(
+          [payload],
+          `${filenameStem}.pdf`,
+          runScreenshotBase64 ? [runScreenshotBase64] : null
+        );
       } else {
         await downloadExcelFromBackend(
           [payload],
@@ -2368,14 +2690,14 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
       });
 
       const filenameStem = `FTM_${getStationName()}_Unit${getUnitId()}_${reportFromDate}_to_${reportToDate}`;
-      
+
       const runScreenshots = await Promise.all(validRuns.map(async ({ runMeta }) => {
         const runEl = runRefs.current[runMeta.run_id];
         return runEl ? await captureRunScreenshot(runEl) : null;
       }));
-      
+
       if (format === "pdf") {
-        downloadPdfReport(payloads, `${filenameStem}.pdf`, runScreenshots.filter(Boolean));
+        await downloadPdfFromBackend(payloads, `${filenameStem}.pdf`, runScreenshots.filter(Boolean));
       } else {
         await downloadExcelFromBackend(payloads, `${filenameStem}.xlsx`, runScreenshots.filter(Boolean));
       }
@@ -3142,12 +3464,39 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
               {analyzing ? "ANALYZING..." : "COMPARE & ANALYZE"}
             </button>
             {failureAnalysis && (
+              <DesignDeviationComparison
+                designComparison1={failureAnalysis.data_point_1.design_comparison}
+                designComparison2={failureAnalysis.data_point_2.design_comparison}
+                date1={graph1Date}
+                date2={graph2Date}
+                onOpen={() => setAiSummaryModal({
+                  type: "deviations",
+                  props: {
+                    designComparison1: failureAnalysis.data_point_1.design_comparison,
+                    designComparison2: failureAnalysis.data_point_2.design_comparison,
+                    date1: graph1Date,
+                    date2: graph2Date,
+                  },
+                })}
+              />
+            )}
+            {failureAnalysis && (
               <IndividualAnalysisCard
                 dataPoint={failureAnalysis.data_point_1}
                 designComparison={failureAnalysis.data_point_1.design_comparison}
                 date={graph1Date}
                 label="FTM 1 (GRAPH 1)"
                 accentColor="#4f46e5"
+                onOpen={() => setAiSummaryModal({
+                  type: "individual",
+                  props: {
+                    dataPoint: failureAnalysis.data_point_1,
+                    designComparison: failureAnalysis.data_point_1.design_comparison,
+                    date: graph1Date,
+                    label: "FTM 1 (GRAPH 1)",
+                    accentColor: "#4f46e5",
+                  },
+                })}
               />
             )}
             {failureAnalysis && (
@@ -3157,14 +3506,38 @@ setStatsData(p => ({ ...p, [item.run_id]: statsRes.data }));
                 date={graph2Date}
                 label="FTM 2 (GRAPH 2)"
                 accentColor="#d97706"
+                onOpen={() => setAiSummaryModal({
+                  type: "individual",
+                  props: {
+                    dataPoint: failureAnalysis.data_point_2,
+                    designComparison: failureAnalysis.data_point_2.design_comparison,
+                    date: graph2Date,
+                    label: "FTM 2 (GRAPH 2)",
+                    accentColor: "#d97706",
+                  },
+                })}
               />
             )}
+            
             {failureAnalysis && (
-              <DesignDeviationComparison
-                designComparison1={failureAnalysis.data_point_1.design_comparison}
-                designComparison2={failureAnalysis.data_point_2.design_comparison}
-                date1={graph1Date}
-                date2={graph2Date}
+              <GraphComparisonToggleButton
+                showComparison={showGraphComparison}
+                onToggle={() => setShowGraphComparison(!showGraphComparison)}
+              />
+            )}
+            {failureAnalysis && showGraphComparison && (
+              <GraphVsGraphAIComparison
+                failureAnalysis={failureAnalysis}
+                graph1Date={graph1Date}
+                graph2Date={graph2Date}
+                onOpen={() => setAiSummaryModal({
+                  type: "graph-comparison",
+                  props: {
+                    failureAnalysis,
+                    graph1Date,
+                    graph2Date,
+                  },
+                })}
               />
             )}
           </div>
@@ -4283,6 +4656,75 @@ const activeMillLabel =
           </div>
         </main>
       </div>
+      {aiSummaryModal && (
+        <div
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setAiSummaryModal(null);
+          }}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 10000,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+            background: "rgba(0,0,0,0.75)",
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ai-summary-modal-title"
+            style={{
+              width: "min(820px, 100%)",
+              maxHeight: "90vh",
+              overflowY: "auto",
+              padding: "16px",
+              background: "#101820",
+              border: "1px solid rgba(255,255,255,0.16)",
+              borderRadius: "14px",
+              boxShadow: "0 24px 80px rgba(0,0,0,0.55)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" }}>
+              <div
+                id="ai-summary-modal-title"
+                style={{ color: "#fff", fontSize: "13px", fontWeight: 700, letterSpacing: "0.1em" }}
+              >
+                AI ANALYSIS DETAILS
+              </div>
+              <button
+                type="button"
+                onClick={() => setAiSummaryModal(null)}
+                aria-label="Close AI analysis details"
+                style={{
+                  flex: "0 0 auto",
+                  width: "34px",
+                  height: "34px",
+                  border: "1px solid rgba(255,255,255,0.2)",
+                  borderRadius: "8px",
+                  background: "rgba(255,255,255,0.08)",
+                  color: "#fff",
+                  fontSize: "18px",
+                  cursor: "pointer",
+                }}
+              >
+                ×
+              </button>
+            </div>
+            {aiSummaryModal.type === "individual" && (
+              <IndividualAnalysisCard {...aiSummaryModal.props} />
+            )}
+            {aiSummaryModal.type === "deviations" && (
+              <DesignDeviationComparison {...aiSummaryModal.props} />
+            )}
+            {aiSummaryModal.type === "graph-comparison" && (
+              <GraphVsGraphAIComparison {...aiSummaryModal.props} />
+            )}
+          </div>
+        </div>
+      )}
       {showSuccessModal && (
         <div style={S.modalOverlay}>
           <div style={S.modal}>

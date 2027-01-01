@@ -1,7 +1,9 @@
 import axios from "axios";
 import { decryptEnvelope, encryptRequest, initCrypto } from "./furnaceCrypto.js";
 
-const BASE_URL = import.meta.env.VITE_API_URL || "/v2/api";
+const BASE_URL = import.meta.env.PROD
+  ? "https://abhiftm.com/v2/api"
+  : import.meta.env.VITE_API_URL || "/api";
 const api = axios.create({ baseURL: BASE_URL, timeout: 30000, withCredentials: true });
 
 let cryptoReady;
@@ -29,13 +31,19 @@ api.interceptors.request.use(async (config) => {
 
   const method = (config.method || "get").toLowerCase();
   const path = (config.url || "").split("?")[0];
-  if (!["get", "head", "options"].includes(method) && path !== "/login") {
+  if (!["get", "head", "options"].includes(method) &&
+      path !== "/login" &&
+      path !== "/easy-signup" &&
+      path !== "/generate-excel" &&
+      path !== "/generate-pdf") {
     config.headers = config.headers || {};
     config.headers["X-CSRF-Token"] = await getCsrfToken();
   }
   // The .NET API accepts JSON requests only as AES-GCM {iv, tag, ct} envelopes.
   // Keep multipart workbook uploads and binary downloads in their native format.
-  if (method !== "get" && config.data !== undefined && config.data !== null &&
+  // Login, easy-signup, generate-excel, and generate-pdf endpoints send plain JSON without encryption.
+  if (method !== "get" && path !== "/login" && path !== "/easy-signup" && path !== "/generate-excel" && path !== "/generate-pdf" &&
+      config.data !== undefined && config.data !== null &&
       typeof FormData !== "undefined" && !(config.data instanceof FormData) &&
       !(config.data instanceof Blob) && !(config.data instanceof ArrayBuffer)) {
     const cryptoState = await ensureCrypto();
@@ -48,7 +56,9 @@ api.interceptors.request.use(async (config) => {
 
 async function decryptAxiosResponse(response) {
   if (response.config.responseType === "blob" || response.config.responseType === "arraybuffer") return response;
-  if (response.data?.iv && response.data?.tag && response.data?.ct) {
+  const path = (response.config.url || "").split("?")[0];
+  // Login, easy-signup, generate-excel, and generate-pdf endpoints return plain JSON without encryption
+  if (path !== "/login" && path !== "/easy-signup" && path !== "/generate-excel" && path !== "/generate-pdf" && response.data?.iv && response.data?.tag && response.data?.ct) {
     response.data = await decryptEnvelope(response.data, await ensureCrypto());
   }
   if (response.data?.csrfToken) csrfToken = response.data.csrfToken;
@@ -58,7 +68,7 @@ async function decryptAxiosResponse(response) {
 api.interceptors.response.use(async (response) => {
   const result = await decryptAxiosResponse(response);
   const path = (response.config.url || "").split("?")[0];
-  if (path === "/login" || path === "/logout") csrfToken = undefined;
+  if (path === "/login" || path === "/logout" || path === "/easy-signup") csrfToken = undefined;
   return result;
 }, async (error) => {
   if (error.response) {
@@ -69,23 +79,22 @@ api.interceptors.response.use(async (response) => {
     }
     if (error.response.status === 401) {
       csrfToken = undefined;
-      window.location.href = "/";
+      const basePath = import.meta.env.BASE_URL.replace(/\/+$/, "");
+      const isWithinBasePath =
+        basePath &&
+        (window.location.pathname === basePath ||
+          window.location.pathname.startsWith(`${basePath}/`));
+      window.location.href = isWithinBasePath ? `${basePath}/` : "/";
     }
   }
   return Promise.reject(error);
 });
 
 // ML API client for failure prediction (no encryption)
-const ML_API_URL = import.meta.env.VITE_ML_API_URL || "/ml-api/";
+const ML_API_URL = import.meta.env.PROD
+  ? "https://abhiftm.com/ml-api/"
+  : import.meta.env.VITE_ML_API_URL || "/ml-api/";
 const mlApi = axios.create({ baseURL: ML_API_URL, timeout: 30000, withCredentials: true });
-mlApi.interceptors.request.use(async (config) => {
-  const method = (config.method || "get").toLowerCase();
-  if (!["get", "head", "options"].includes(method)) {
-    config.headers = config.headers || {};
-    config.headers["X-CSRF-Token"] = await getCsrfToken();
-  }
-  return config;
-});
 
 export default api;
 export { mlApi };

@@ -22,6 +22,7 @@ import './index.css';
 
 // Lazy-load pages for better performance
 const LoginPage = lazy(() => import('./LoginPage'));
+const EasySignupPage = lazy(() => import('./EasySignupPage'));
 const StationSelect = lazy(() => import('./StationSelect'));
 const App = lazy(() => import('./App'));
 const EventLog = lazy(() => import('./EventLog'));
@@ -40,6 +41,7 @@ createRoot(document.getElementById('root')).render(
         <Suspense fallback={null}>
           <Routes>
             <Route path="/" element={<LoginPage />} />
+            <Route path="/easy-signup" element={<EasySignupPage />} />
             <Route path="/station-select" element={<StationSelect />} />
             <Route path="/dashboard" element={<App />} />
             <Route path="/event-log" element={<EventLog />} />

@@ -5,10 +5,11 @@
  */
 
 import axios from 'axios';
-import { getCsrfToken } from '../../api.js';
 
 // ML Backend URL - configure based on deployment
-const ML_BASE_URL = import.meta.env.VITE_ML_API_URL || '/ml-api/';
+const ML_BASE_URL = import.meta.env.PROD
+  ? 'https://abhiftm.com/ml-api/'
+  : import.meta.env.VITE_ML_API_URL || '/ml-api/';
 
 const mlApi = axios.create({
   baseURL: ML_BASE_URL,
@@ -73,12 +74,7 @@ function normalizePrediction(prediction = {}) {
 
 // Request interceptor for logging
 mlApi.interceptors.request.use(
-  async (config) => {
-    const method = (config.method || 'get').toLowerCase();
-    if (!['get', 'head', 'options'].includes(method)) {
-      config.headers = config.headers || {};
-      config.headers['X-CSRF-Token'] = await getCsrfToken();
-    }
+  (config) => {
     console.log('ML API Request: ' + config.method?.toUpperCase() + ' ' + config.url);
     return config;
   },

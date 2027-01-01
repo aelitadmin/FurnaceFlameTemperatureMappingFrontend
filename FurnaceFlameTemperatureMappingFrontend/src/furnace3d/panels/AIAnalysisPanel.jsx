@@ -28,6 +28,7 @@ export default function AIAnalysisPanel({ model }) {
   const [mlBackendEnabled, setMLBackendEnabled] = useState(true);
   const [mlBackendStatus, setMLBackendStatus] = useState({ healthy: false, modelLoaded: false });
   const [showMLSettings, setShowMLSettings] = useState(false);
+  const [showResults, setShowResults] = useState(false);
   
   // Add CSS animations for enhanced UI effects
   useEffect(() => {
@@ -147,7 +148,14 @@ export default function AIAnalysisPanel({ model }) {
         error={state.aiAnalysisError}
       />
       
-      {analysis && <AnalysisResults analysis={analysis} />}
+      {analysis && (
+        <ResultsToggleButton 
+          showResults={showResults}
+          onToggle={() => setShowResults(!showResults)}
+        />
+      )}
+      
+      {analysis && showResults && <AnalysisResults analysis={analysis} />}
       
       {!analysis && !state.aiAnalysisLoading && <HelperText />}
     </div>
@@ -228,6 +236,31 @@ function StatusIndicators({ isLoading, error }) {
   }
   
   return null;
+}
+
+/**
+ * Toggle button to show/hide analysis results
+ */
+function ResultsToggleButton({ showResults, onToggle }) {
+  return (
+    <button 
+      style={styles.resultsToggleButton}
+      onClick={onToggle}
+      onMouseEnter={(e) => {
+        e.target.style.background = "rgba(59, 130, 246, 0.25)";
+        e.target.style.borderColor = "rgba(59, 130, 246, 0.5)";
+      }}
+      onMouseLeave={(e) => {
+        e.target.style.background = "rgba(59, 130, 246, 0.15)";
+        e.target.style.borderColor = "rgba(59, 130, 246, 0.3)";
+      }}
+    >
+      <span style={styles.toggleButtonIcon}>{showResults ? '▼' : '▶'}</span>
+      <span style={styles.toggleButtonText}>
+        {showResults ? 'Hide Analysis Results' : 'Show Analysis Results'}
+      </span>
+    </button>
+  );
 }
 
 /**
@@ -953,5 +986,33 @@ const styles = {
     color: "rgba(200, 220, 255, 0.8)",
     fontSize: "11px",
     lineHeight: "1.5"
+  },
+  
+  // Results toggle button
+  resultsToggleButton: {
+    width: "100%",
+    padding: "10px 16px",
+    marginTop: "12px",
+    marginBottom: "8px",
+    background: "rgba(59, 130, 246, 0.15)",
+    border: "1px solid rgba(59, 130, 246, 0.3)",
+    borderRadius: "8px",
+    color: "#e0e7ff",
+    fontSize: "12px",
+    fontWeight: 600,
+    cursor: "pointer",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "8px",
+    transition: "all 0.2s ease",
+    backdropFilter: "blur(8px)"
+  },
+  toggleButtonIcon: {
+    fontSize: "10px",
+    transition: "transform 0.2s ease"
+  },
+  toggleButtonText: {
+    letterSpacing: "0.5px"
   }
 };

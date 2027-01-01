@@ -547,6 +547,35 @@ const LoginPage = () => {
               {loading ? "Logging in…" : "Log In"}
             </button>
           </div>
+
+          {/* Easy Signup Link */}
+          <div style={{
+            width: "100%",
+            textAlign: "center",
+            marginTop: 20,
+            animation: "fadeSlideUp 0.75s ease both",
+            animationDelay: "0.9s",
+            animationFillMode: "forwards",
+            opacity: 0,
+          }}>
+            <button
+              onClick={() => navigate("/easy-signup")}
+              style={{
+                background: "none",
+                border: "none",
+                color: "rgba(255,255,255,0.6)",
+                fontSize: 14,
+                cursor: "pointer",
+                textDecoration: "none",
+                fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+                transition: "color 0.2s",
+              }}
+              onMouseEnter={(e) => e.target.style.color = "rgba(255,255,255,0.9)"}
+              onMouseLeave={(e) => e.target.style.color = "rgba(255,255,255,0.6)"}
+            >
+              New user? Easy Signup →
+            </button>
+          </div>
         </div>
       </div>
     </div>
