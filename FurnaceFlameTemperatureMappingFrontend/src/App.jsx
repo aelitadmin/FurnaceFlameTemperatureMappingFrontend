@@ -2145,7 +2145,8 @@ const closePinnedTooltip = (runId) => {
   const setTab = (id, tab) => setActiveTab(p => ({ ...p, [id]: tab }));
 
   const removeCoalMill = (millToRemove) => {
-    setRunDraft(prev => {
+    const setDraft = editingRunId ? setEditDraft : setRunDraft;
+    setDraft(prev => {
       const updatedByMill = { ...prev.coalMills.byMill };
       delete updatedByMill[millToRemove];
 
@@ -5103,14 +5104,14 @@ const activeMillLabel =
                               if (p.coalMills.mills.length >= MAX_MILLS) return p;
                               const used = new Set(p.coalMills.mills);
                               const next = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").find(x => !used.has(x)) || `M${p.coalMills.mills.length + 1}`;
-                              const mills = [...p.coalMills.mills, next];
+                              const mills = [...p.coalMills.mills, next].sort();
                               const byMill = { ...p.coalMills.byMill, [next]: { coal_flow_tph: "", pa_flow_tph: "", mill_dp_mmwc: "", mill_outlet_temp: "", mill_current_amp: "" } };
                               return { ...p, coalMills: { ...p.coalMills, mills, byMill } };
                             }) : setEditDraft(p => {
                               if (p.coalMills.mills.length >= MAX_MILLS) return p;
                               const used = new Set(p.coalMills.mills);
                               const next = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").find(x => !used.has(x)) || `M${p.coalMills.mills.length + 1}`;
-                              const mills = [...p.coalMills.mills, next];
+                              const mills = [...p.coalMills.mills, next].sort();
                               const byMill = { ...p.coalMills.byMill, [next]: { coal_flow_tph: "", pa_flow_tph: "", mill_dp_mmwc: "", mill_outlet_temp: "", mill_current_amp: "" } };
                               return { ...p, coalMills: { ...p.coalMills, mills, byMill } };
                             }))}
